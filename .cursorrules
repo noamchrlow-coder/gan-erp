@@ -1,0 +1,37 @@
+# Project: Cooperative Parent-Owned Preschool ERP (אגודה שיתופית לגן ילדים)
+
+## Tech Stack & Architecture
+- Framework: Next.js (App Router) with TypeScript
+- Styling: Tailwind CSS + shadcn/ui components
+- Icons: Lucide React
+- Backend & Auth: Supabase (PostgreSQL, Auth, Storage) — start with clean mock data / local state service layer first so the app runs immediately locally, structured cleanly to swap to Supabase repositories.
+- Language & Layout: **100% Hebrew UI (`lang="he"`, `dir="rtl"`)**. Every label, button, status badge, and error message must be natural Hebrew. All layouts must respect RTL alignment.
+- Mobile-First PWA feel: Clean bottom navigation bar on mobile, sidebar on desktop, large touch targets, fast data entry.
+
+## Core Domain Rules (Strict Business Logic)
+1. **Households (משקי בית):** Parents belong to a Household. Financial balances and volunteering hours are tracked at the Household level, not per individual parent.
+2. **Volunteering & Tuition Discount Logic:**
+   - Conversion rule: Every **10 approved hours = 650 NIS** discount on next month's tuition.
+   - Monthly cap: Maximum **20 hours (1,300 NIS)** discount per month.
+   - Rollover: Excess hours beyond 20 carry over to the Household's time bank for subsequent months.
+   - Passive Approval: Logged hours enter as `pending_passive` with a configurable dispute window (e.g., 48h). If not rejected by the Volunteering Coordinator, they automatically transition to `approved`.
+3. **Tuition & Payments (No Payment Gateway):**
+   - No credit card processing. Parents pay via bank transfer and upload proof-of-payment (screenshot/PDF).
+   - Uploading proof immediately marks the monthly status as `proof_uploaded` (stopping reminder flags) until the Treasurer marks it `verified`.
+   - Petty Cash (קופה קטנה): Parents upload receipts for small purchases; once approved by the Treasurer, the amount credits their next month's tuition balance.
+4. **Staff Shifts & Volunteer Sync:**
+   - Master schedule has a weekly recurring template + dynamic daily overrides (sick leave, early exit, external substitute from a closed list).
+   - When the Shift Manager marks a gap as `needs_parent_cover`, it generates an open volunteer slot suggestion for the Volunteering Coordinator. Once a parent claims/is assigned that slot, the parent's name automatically appears on the Master Schedule.
+   - Exportable monthly hours summary for an external payroll provider (no internal payslip engine).
+5. **Kitchen, Recipes & Inventory:**
+   - Dynamic collaborative recipe book linked directly to items on the weekly menu.
+   - Stock is status-based (`in_stock`, `low`, `out_of_stock`) updated by periodic checks or quick reports from parents/staff — no gram-level recipe deduction.
+   - If any ingredient in a recipe is marked `low` or `out_of_stock`, show a subtle warning badge on the menu item and inside the recipe view.
+6. **Budget, Cash Flow & Bank Reconciliation:**
+   - Categories: `salaries` (שכר), `procurement` (רכש), `housing` (דיור), `admin` (הנהלה וכלליות).
+   - Tracks Planned vs. Actual + Committed Spend (pre-approved purchase requests).
+   - Monthly bank statement CSV/Excel upload for reconciliation and anomaly detection (rule-based thresholds + AI insight summary).
+
+## Coding Standards
+- Keep business logic (e.g., tuition discount calculation, rollover math, passive approval check) in pure, well-tested TypeScript utility functions under `/lib/domain/`.
+- Use clear Role-Based Access Control (RBAC) switcher in dev mode (`parent`, `treasurer`, `volunteer_coord`, `shift_manager`, `procurement_lead`, `staff`, `admin`) so every view can be tested easily.
