@@ -98,6 +98,41 @@ const DEFAULT_ACCOUNTS: AuthAccount[] = [
   },
 ];
 
+function buildAccountsWithStaff(
+  baseAccounts: AuthAccount[],
+  staffList: StaffMemberSchedule[]
+): AuthAccount[] {
+  const map = new Map<string, AuthAccount>();
+  baseAccounts.forEach((acc) => map.set(acc.id, acc));
+
+  staffList.forEach((member, idx) => {
+    const accId = `acc-${member.id.replace(/^st-/, '')}`;
+    const baseUsername =
+      member.id.replace(/^st-/, '').replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase() ||
+      `staff${idx + 1}`;
+    const existing = map.get(accId);
+    if (existing) {
+      map.set(accId, {
+        ...existing,
+        displayName: `${member.staffName} (${member.roleTitle})`,
+        role: 'staff',
+        staffId: member.id,
+      });
+    } else {
+      map.set(accId, {
+        id: accId,
+        username: baseUsername,
+        password: '123',
+        displayName: `${member.staffName} (${member.roleTitle})`,
+        role: 'staff',
+        staffId: member.id,
+      });
+    }
+  });
+
+  return Array.from(map.values());
+}
+
 const ROLE_LABELS: Record<UserRole, string> = {
   parent: 'הורה (אורח)',
   staff: 'גננת / צוות חינוכי',
@@ -321,10 +356,17 @@ export default function GanErpFastMvpPage() {
   const [loginPassword, setLoginPassword] = useState('');
   const [loginError, setLoginError] = useState<string | null>(null);
 
+  const [newPasswordInput, setNewPasswordInput] = useState('');
+  const [passwordChangeMsg, setPasswordChangeMsg] = useState<string | null>(null);
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('shifts');
   const [staffSchedules, setStaffSchedules] = useState<StaffMemberSchedule[]>(
     INITIAL_STAFF_SCHEDULES
   );
+
+  useEffect(() => {
+    setAccounts((prev) => buildAccountsWithStaff(prev, staffSchedules));
+  }, [staffSchedules]);
 
   const [parentDuties, setParentDuties] = useState<ParentVolunteerDuty[]>(() =>
     ensureAutomaticKitchenDuties([], BUILD_FALLBACK_DATE)
@@ -405,7 +447,7 @@ export default function GanErpFastMvpPage() {
         if (savedAccounts) {
           const parsed = JSON.parse(savedAccounts);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            setAccounts(parsed);
+            setAccounts(buildAccountsWithStaff(parsed, INITIAL_STAFF_SCHEDULES));
           }
         }
 
@@ -689,6 +731,35 @@ export default function GanErpFastMvpPage() {
     setActiveTab('shifts');
     setLoginUsername('');
     setLoginPassword('');
+    setPasswordChangeMsg(null);
+  }
+
+  function handleChangePassword(e: React.FormEvent) {
+    e.preventDefault();
+    setPasswordChangeMsg(null);
+    if (!currentUser || currentUser.mode !== 'authenticated' || !currentUser.username) {
+      return;
+    }
+    const trimmed = newPasswordInput.trim();
+    if (trimmed.length < 3) {
+      setPasswordChangeMsg('הסיסמה חייבת להכיל לפחות 3 תווים.');
+      return;
+    }
+
+    setAccounts((prev) => {
+      const updated = prev.map((acc) =>
+        acc.username === currentUser.username ? { ...acc, password: trimmed } : acc
+      );
+      try {
+        window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updated));
+      } catch {
+        // מתעלם משגיאות אחסון
+      }
+      return updated;
+    });
+
+    setNewPasswordInput('');
+    setPasswordChangeMsg('הסיסמה עודכנה בהצלחה.');
   }
 
   function handleEnterAsGuestParent() {
@@ -705,6 +776,8 @@ export default function GanErpFastMvpPage() {
     setCurrentUser(null);
     setActiveSignupKey(null);
     setDutyFeedback(null);
+    setPasswordChangeMsg(null);
+    setNewPasswordInput('');
   }
 
   function handleCreateManualVolunteerDuty(e: React.FormEvent) {
@@ -939,7 +1012,7 @@ export default function GanErpFastMvpPage() {
                   required
                   value={loginUsername}
                   onChange={(e) => setLoginUsername(e.target.value)}
-                  placeholder="למשל: admin או ayala"
+                  placeholder="שם משתמש"
                   className="w-full rounded-xl border border-slate-300 px-3 py-2 text-sm"
                 />
               </div>
@@ -965,21 +1038,6 @@ export default function GanErpFastMvpPage() {
             >
               התחבר למערכת
             </button>
-
-            <div className="pt-2 border-t border-slate-100 text-[11px] text-slate-500 space-y-1">
-              <div className="font-semibold text-slate-600">
-                משתמשי בדיקה מהירים (סיסמה: 123):
-              </div>
-              <div>
-                אדמין: <span className="font-mono">admin</span> • שיבוצים:{' '}
-                <span className="font-mono">shibutz</span> • מתנדבים:{' '}
-                <span className="font-mono">mitnadvim</span>
-              </div>
-              <div>
-                גננות: <span className="font-mono">ayala</span>,{' '}
-                <span className="font-mono">batel</span>, <span className="font-mono">lina</span>
-              </div>
-            </div>
           </form>
         </div>
       </div>
@@ -1082,6 +1140,25 @@ export default function GanErpFastMvpPage() {
               </span>
             </div>
 
+            {currentUser.mode === 'authenticated' && (
+              <form onSubmit={handleChangePassword} className="flex items-center gap-1.5">
+                <input
+                  type="password"
+                  value={newPasswordInput}
+                  onChange={(e) => setNewPasswordInput(e.target.value)}
+                  placeholder="סיסמה חדשה"
+                  className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs w-28"
+                />
+                <button
+                  type="submit"
+                  className="inline-flex items-center gap-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
+                >
+                  <KeyRound className="w-3.5 h-3.5" />
+                  <span>שנה סיסמה</span>
+                </button>
+              </form>
+            )}
+
             <button
               type="button"
               onClick={handleLogout}
@@ -1092,6 +1169,11 @@ export default function GanErpFastMvpPage() {
             </button>
           </div>
         </div>
+        {passwordChangeMsg && (
+          <div className="max-w-6xl mx-auto mt-2 text-xs font-semibold text-emerald-800">
+            {passwordChangeMsg}
+          </div>
+        )}
       </header>
 
       <div className="max-w-6xl w-full mx-auto flex-1 flex gap-6 px-4 pt-5">
