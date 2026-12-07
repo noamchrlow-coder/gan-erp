@@ -31,6 +31,7 @@ import StaffScheduleModule, {
 } from '@/components/StaffScheduleModule';
 import ShortageDashboard from '@/components/ShortageDashboard';
 import { UserRole } from '@/lib/domain/types';
+import { supabase } from '@/lib/domain/supabaseClient';
 
 type ActiveTab = 'dashboard' | 'shifts' | 'parent_duties';
 
@@ -47,6 +48,7 @@ const AUTH_STORAGE_KEY = 'gan_erp_fast_auth_accounts_v1';
 const SESSION_STORAGE_KEY = 'gan_erp_fast_session_v1';
 export const PARENT_DUTIES_STORAGE_KEY = 'gan_erp_parent_volunteer_duties_v2';
 export const PARENT_SHIFT_RULES_STORAGE_KEY = 'gan_erp_parent_shift_standing_rules_v1';
+const PARENT_DUTIES_TABLE = 'parent_duties';
 
 const DEFAULT_ACCOUNTS: AuthAccount[] = [
   {
@@ -231,6 +233,63 @@ function getDutyWeekIso(
   return null;
 }
 
+function mergeDutiesList(
+  baseList: ParentVolunteerDuty[],
+  incomingList: ParentVolunteerDuty[],
+  referenceDate: Date
+): ParentVolunteerDuty[] {
+  const merged = new Map<string, ParentVolunteerDuty>();
+  for (const item of baseList) {
+    if (item?.id) merged.set(item.id, item);
+  }
+  for (const item of incomingList) {
+    if (item?.id) merged.set(item.id, item);
+  }
+  return ensureAutomaticKitchenDuties(Array.from(merged.values()), referenceDate);
+}
+
+async function fetchDutiesFromSupabase(): Promise<ParentVolunteerDuty[] | null> {
+  if (!supabase) return null;
+  const { data, error } = await supabase
+    .from(PARENT_DUTIES_TABLE)
+    .select('id, data');
+
+  if (error || !Array.isArray(data)) {
+    return null;
+  }
+
+  const parsed: ParentVolunteerDuty[] = [];
+  for (const row of data) {
+    if (row && typeof row === 'object' && row.data && typeof row.data === 'object') {
+      const duty = row.data as ParentVolunteerDuty;
+      if (duty.id || row.id) {
+        parsed.push({
+          ...duty,
+          id: duty.id || String(row.id),
+        });
+      }
+    }
+  }
+  return parsed;
+}
+
+async function upsertDutyToSupabase(duty: ParentVolunteerDuty): Promise<void> {
+  if (!supabase || !duty?.id) return;
+  await supabase.from(PARENT_DUTIES_TABLE).upsert(
+    {
+      id: duty.id,
+      data: duty,
+      updated_at: new Date().toISOString(),
+    },
+    { onConflict: 'id' }
+  );
+}
+
+async function deleteDutyFromSupabase(dutyId: string): Promise<void> {
+  if (!supabase || !dutyId) return;
+  await supabase.from(PARENT_DUTIES_TABLE).delete().eq('id', dutyId);
+}
+
 export default function GanErpFastMvpPage() {
   const [clientNow, setClientNow] = useState<Date | null>(null);
 
@@ -247,6 +306,7 @@ export default function GanErpFastMvpPage() {
   );
   const nextWeekIso = useMemo(() => toIsoDate(nextWeekSunday), [nextWeekSunday]);
   const extraDutiesSectionRef = useRef<HTMLDivElement | null>(null);
+  const previousDutiesRef = useRef<ParentVolunteerDuty[]>([]);
 
   const [accounts, setAccounts] = useState<AuthAccount[]>(DEFAULT_ACCOUNTS);
   const [currentUser, setCurrentUser] = useState<{
@@ -302,6 +362,22 @@ export default function GanErpFastMvpPage() {
   const [parentLastName, setParentLastName] = useState('');
   const [dutyFeedback, setDutyFeedback] = useState<string | null>(null);
 
+  const syncFromCloud = useCallback(async () => {
+    const cloudDuties = await fetchDutiesFromSupabase();
+    if (!cloudDuties) return;
+
+    setParentDuties((prev) => {
+      const merged = mergeDutiesList(prev, cloudDuties, todayDate);
+      previousDutiesRef.current = merged;
+      try {
+        window.localStorage.setItem(PARENT_DUTIES_STORAGE_KEY, JSON.stringify(merged));
+      } catch {
+        // מתעלם משגיאות אחסון
+      }
+      return merged;
+    });
+  }, [todayDate]);
+
   useEffect(() => {
     if (!clientNow) return;
     setParentDuties((prev) => ensureAutomaticKitchenDuties(prev, clientNow));
@@ -319,49 +395,76 @@ export default function GanErpFastMvpPage() {
   }, [clientNow]);
 
   useEffect(() => {
-    try {
-      const savedAccounts = window.localStorage.getItem(AUTH_STORAGE_KEY);
-      if (savedAccounts) {
-        const parsed = JSON.parse(savedAccounts);
-        if (Array.isArray(parsed) && parsed.length > 0) {
-          setAccounts(parsed);
+    let active = true;
+
+    async function loadInitialState() {
+      let initialDuties = ensureAutomaticKitchenDuties([], todayDate);
+
+      try {
+        const savedAccounts = window.localStorage.getItem(AUTH_STORAGE_KEY);
+        if (savedAccounts) {
+          const parsed = JSON.parse(savedAccounts);
+          if (Array.isArray(parsed) && parsed.length > 0) {
+            setAccounts(parsed);
+          }
         }
+
+        const savedDutiesRaw = window.localStorage.getItem(PARENT_DUTIES_STORAGE_KEY);
+        if (savedDutiesRaw) {
+          const parsedDuties = JSON.parse(savedDutiesRaw);
+          if (Array.isArray(parsedDuties)) {
+            initialDuties = ensureAutomaticKitchenDuties(parsedDuties, todayDate);
+          }
+        }
+
+        const savedRulesRaw = window.localStorage.getItem(PARENT_SHIFT_RULES_STORAGE_KEY);
+        if (savedRulesRaw) {
+          const parsedRules = JSON.parse(savedRulesRaw);
+          if (Array.isArray(parsedRules)) {
+            setParentShiftRules(parsedRules);
+          }
+        }
+
+        const savedSession = window.localStorage.getItem(SESSION_STORAGE_KEY);
+        if (savedSession) {
+          const parsedSession = JSON.parse(savedSession);
+          if (parsedSession && parsedSession.role) {
+            setCurrentUser(parsedSession);
+            setActiveTab('shifts');
+          }
+        }
+      } catch {
+        // מתעלם משגיאות אחסון
       }
 
-      const savedDutiesRaw = window.localStorage.getItem(PARENT_DUTIES_STORAGE_KEY);
-      if (savedDutiesRaw) {
-        const parsedDuties = JSON.parse(savedDutiesRaw);
-        if (Array.isArray(parsedDuties)) {
-          setParentDuties(ensureAutomaticKitchenDuties(parsedDuties, todayDate));
-        } else {
-          setParentDuties(ensureAutomaticKitchenDuties([], todayDate));
-        }
-      } else {
-        setParentDuties(ensureAutomaticKitchenDuties([], todayDate));
+      const cloudDuties = await fetchDutiesFromSupabase();
+      if (cloudDuties && cloudDuties.length > 0) {
+        initialDuties = mergeDutiesList(initialDuties, cloudDuties, todayDate);
       }
 
-      const savedRulesRaw = window.localStorage.getItem(PARENT_SHIFT_RULES_STORAGE_KEY);
-      if (savedRulesRaw) {
-        const parsedRules = JSON.parse(savedRulesRaw);
-        if (Array.isArray(parsedRules)) {
-          setParentShiftRules(parsedRules);
-        }
-      }
-
-      const savedSession = window.localStorage.getItem(SESSION_STORAGE_KEY);
-      if (savedSession) {
-        const parsedSession = JSON.parse(savedSession);
-        if (parsedSession && parsedSession.role) {
-          setCurrentUser(parsedSession);
-          setActiveTab('shifts');
-        }
-      }
-    } catch {
-      // מתעלם משגיאות אחסון
-    } finally {
+      if (!active) return;
+      previousDutiesRef.current = initialDuties;
+      setParentDuties(initialDuties);
       setIsDutiesReady(true);
     }
+
+    loadInitialState();
+
+    return () => {
+      active = false;
+    };
   }, [todayDate]);
+
+  useEffect(() => {
+    if (!isDutiesReady) return;
+    const handleFocus = () => {
+      syncFromCloud();
+    };
+    window.addEventListener('focus', handleFocus);
+    return () => {
+      window.removeEventListener('focus', handleFocus);
+    };
+  }, [isDutiesReady, syncFromCloud]);
 
   useEffect(() => {
     try {
@@ -378,6 +481,25 @@ export default function GanErpFastMvpPage() {
     } catch {
       // מתעלם משגיאות אחסון
     }
+
+    const prevMap = new Map<string, ParentVolunteerDuty>();
+    for (const d of previousDutiesRef.current) {
+      prevMap.set(d.id, d);
+    }
+    const nextMap = new Map<string, ParentVolunteerDuty>();
+    for (const d of parentDuties) {
+      nextMap.set(d.id, d);
+      const prev = prevMap.get(d.id);
+      if (!prev || JSON.stringify(prev) !== JSON.stringify(d)) {
+        void upsertDutyToSupabase(d);
+      }
+    }
+    for (const [prevId] of prevMap) {
+      if (!nextMap.has(prevId)) {
+        void deleteDutyFromSupabase(prevId);
+      }
+    }
+    previousDutiesRef.current = parentDuties;
   }, [parentDuties, isDutiesReady]);
 
   useEffect(() => {
@@ -621,6 +743,7 @@ export default function GanErpFastMvpPage() {
     };
 
     persistDuties([created, ...parentDuties]);
+    void upsertDutyToSupabase(created);
     setNewDutyTitle('');
     setNewDutyNotes('');
     setDutyFeedback(`נוספה התנדבות כללית חדשה: "${created.title}".`);
@@ -655,21 +778,19 @@ export default function GanErpFastMvpPage() {
     );
 
     let nextDuties: ParentVolunteerDuty[];
+    let changedDuty: ParentVolunteerDuty;
 
     if (existingIdx >= 0) {
-      nextDuties = parentDuties.map((d, idx) =>
-        idx === existingIdx
-          ? {
-              ...d,
-              assignedParentFullName: params.fullName,
-              status: 'assigned' as const,
-              rejectedReason: undefined,
-            }
-          : d
-      );
+      changedDuty = {
+        ...parentDuties[existingIdx],
+        assignedParentFullName: params.fullName,
+        status: 'assigned' as const,
+        rejectedReason: undefined,
+      };
+      nextDuties = parentDuties.map((d, idx) => (idx === existingIdx ? changedDuty : d));
     } else {
       const nowStamp = (clientNow ?? new Date()).toISOString();
-      const createdDuty: ParentVolunteerDuty = {
+      changedDuty = {
         id: params.slotKey,
         source: params.kind === 'kitchen_duty' ? 'kitchen_duty' : 'shift_request',
         kind: params.kind,
@@ -686,10 +807,11 @@ export default function GanErpFastMvpPage() {
         assignedParentFullName: params.fullName,
         createdAtIso: nowStamp,
       };
-      nextDuties = [createdDuty, ...parentDuties];
+      nextDuties = [changedDuty, ...parentDuties];
     }
 
     persistDuties(nextDuties);
+    void upsertDutyToSupabase(changedDuty);
     setActiveSignupKey(null);
     setParentFirstName('');
     setParentLastName('');
@@ -704,17 +826,23 @@ export default function GanErpFastMvpPage() {
 
     const fullName = `${first} ${last}`;
     const targetDuty = parentDuties.find((d) => d.id === dutyId);
-    const nextDuties = parentDuties.map((d) =>
-      d.id === dutyId
-        ? {
-            ...d,
-            assignedParentFullName: fullName,
-            status: 'assigned' as const,
-            rejectedReason: undefined,
-          }
-        : d
-    );
+    let updatedDuty: ParentVolunteerDuty | null = null;
+
+    const nextDuties = parentDuties.map((d) => {
+      if (d.id !== dutyId) return d;
+      updatedDuty = {
+        ...d,
+        assignedParentFullName: fullName,
+        status: 'assigned' as const,
+        rejectedReason: undefined,
+      };
+      return updatedDuty;
+    });
+
     persistDuties(nextDuties);
+    if (updatedDuty) {
+      void upsertDutyToSupabase(updatedDuty);
+    }
     setParentFirstName('');
     setParentLastName('');
     setActiveSignupKey(null);
@@ -725,23 +853,30 @@ export default function GanErpFastMvpPage() {
 
   function handleRejectDutyAssignment(dutyId: string) {
     if (!isAdminManager) return;
-    const nextDuties = parentDuties.map((d) =>
-      d.id === dutyId
-        ? {
-            ...d,
-            assignedParentFullName: '',
-            status: 'open' as const,
-            rejectedReason: 'נדחה ע"י אדמין — פתוח שוב להרשמה',
-          }
-        : d
-    );
+    let updatedDuty: ParentVolunteerDuty | null = null;
+
+    const nextDuties = parentDuties.map((d) => {
+      if (d.id !== dutyId) return d;
+      updatedDuty = {
+        ...d,
+        assignedParentFullName: '',
+        status: 'open' as const,
+        rejectedReason: 'נדחה ע"י אדמין — פתוח שוב להרשמה',
+      };
+      return updatedDuty;
+    });
+
     persistDuties(nextDuties);
+    if (updatedDuty) {
+      void upsertDutyToSupabase(updatedDuty);
+    }
     setDutyFeedback('שיבוץ ההורה בוטל והמשבצת נפתחה מחדש להרשמה.');
   }
 
   function handleDeleteDuty(dutyId: string) {
     if (!isAdminManager) return;
     persistDuties(parentDuties.filter((d) => d.id !== dutyId));
+    void deleteDutyFromSupabase(dutyId);
   }
 
   function scrollToExtraDuties() {
