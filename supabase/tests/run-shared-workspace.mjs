@@ -91,20 +91,25 @@ try {
   });
   assert.equal((await row('select status from gan_orders')).status,'received');
 
+  const linkedVolunteer=await row("insert into gan_volunteers(account_id,display_name) values ($1,'Linked synthetic volunteer') returning id",[ids.parent]);
   await as('authenticated','volunteer_coord',async()=>{
-    const hours=await row("insert into gan_volunteer_hours(volunteer_id,activity_date,minutes,description) values ($1,'2026-11-30',90,'Synthetic activity') returning id",[ids.parent]);
-    await row("insert into gan_volunteer_hours(volunteer_id,activity_date,minutes,description) values ($1,'2026-12-01',30,'Synthetic activity two') returning id",[ids.parent]);
+    const guestVolunteer=await row("insert into gan_volunteers(display_name,roster_label) values ('Guest synthetic volunteer','Kitchen') returning id,account_id");
+    assert.equal(guestVolunteer.account_id,null);
+    await row("insert into gan_volunteer_hours(volunteer_id,activity_date,minutes,description) values ($1,'2026-09-05',70,'Account-free volunteer') returning id",[guestVolunteer.id]);
+    assert.equal((await row("select * from gan_monthly_volunteer_totals('2026-09-01')")).minutes,70);
+    const hours=await row("insert into gan_volunteer_hours(volunteer_id,activity_date,minutes,description) values ($1,'2026-11-30',90,'Synthetic activity') returning id",[linkedVolunteer.id]);
+    await row("insert into gan_volunteer_hours(volunteer_id,activity_date,minutes,description) values ($1,'2026-12-01',30,'Synthetic activity two') returning id",[linkedVolunteer.id]);
     await row("update gan_volunteer_hours set minutes=120 where id=$1 returning minutes",[hours.id]);
-    await denied(()=>db.query("insert into gan_volunteer_hours(volunteer_id,activity_date,minutes,description) values ($1,current_date+2,50,'Future')",[ids.parent]),'23514');
-    const totals=(await db.query("select to_char(activity_date,'YYYY-MM') as month, sum(minutes)::integer as minutes from gan_volunteer_hours group by 1 order by 1")).rows;
+    await denied(()=>db.query("insert into gan_volunteer_hours(volunteer_id,activity_date,minutes,description) values ($1,current_date+2,50,'Future')",[linkedVolunteer.id]),'23514');
+    const totals=(await db.query("select to_char(activity_date,'YYYY-MM') as month, sum(minutes)::integer as minutes from gan_volunteer_hours where activity_date>='2026-11-01' group by 1 order by 1")).rows;
     assert.deepEqual(totals,[{month:'2026-11',minutes:120},{month:'2026-12',minutes:30}]);
     const summary=await row("select * from gan_monthly_volunteer_totals('2026-11-01')");
-    assert.deepEqual(summary,{volunteer_id:ids.parent,display_name:'parent',minutes:120});
+    assert.deepEqual(summary,{volunteer_id:linkedVolunteer.id,display_name:'Linked synthetic volunteer',roster_label:'',minutes:120});
   });
   await as('authenticated','parent2',async()=>{ assert.equal(await count('gan_volunteer_hours'),0); });
   await as('authenticated','parent',async()=>{
     assert.equal(await count('gan_volunteer_hours'),2);
-    await denied(()=>db.query("insert into gan_volunteer_hours(volunteer_id,activity_date,minutes,description) values ($1,current_date,1,'No')",[ids.parent]));
+    await denied(()=>db.query("insert into gan_volunteer_hours(volunteer_id,activity_date,minutes,description) values ($1,current_date,1,'No')",[linkedVolunteer.id]));
   });
 
   const [future,expired]=[await row("insert into gan_duties(title,starts_at,ends_at) values ('Synthetic future',now()+interval '1 day',now()+interval '2 days') returning id"),await row("insert into gan_duties(title,starts_at,ends_at) values ('Synthetic expired',now()-interval '2 days',now()-interval '1 day') returning id")];
