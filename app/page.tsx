@@ -1,6 +1,13 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import UserManagementPanel from '@/components/UserManagementPanel';
+import {
+  AppAccount,
+  deleteAccountFromSupabase,
+  fetchAccountsFromSupabase,
+  upsertAccountToSupabase,
+} from '@/lib/domain/accountsApi';
 import {
   ArrowDown,
   Calendar,
@@ -14,8 +21,11 @@ import {
   Lock,
   LogOut,
   ShieldCheck,
+  ShoppingCart,
   UserCheck,
   UserPlus,
+  Users,
+  Wrench,
 } from 'lucide-react';
 import StaffScheduleModule, {
   DayKey,
@@ -32,8 +42,16 @@ import StaffScheduleModule, {
 import ShortageDashboard from '@/components/ShortageDashboard';
 import { UserRole } from '@/lib/domain/types';
 import { supabase } from '@/lib/domain/supabaseClient';
+import KitchenProcurementModule, {
+  InventoryStatus,
+  KitchenInventoryItem,
+} from '@/components/KitchenProcurementModule';
+import MaintenanceIssuesModule, {
+  IssueStatus,
+  MaintenanceIssue,
+} from '@/components/MaintenanceIssuesModule';
 
-type ActiveTab = 'dashboard' | 'shifts' | 'parent_duties';
+type ActiveTab = 'dashboard' | 'shifts' | 'parent_duties' | 'kitchen' | 'maintenance';
 
 interface AuthAccount {
   id: string;
@@ -48,6 +66,8 @@ const AUTH_STORAGE_KEY = 'gan_erp_fast_auth_accounts_v1';
 const SESSION_STORAGE_KEY = 'gan_erp_fast_session_v1';
 export const PARENT_DUTIES_STORAGE_KEY = 'gan_erp_parent_volunteer_duties_v2';
 export const PARENT_SHIFT_RULES_STORAGE_KEY = 'gan_erp_parent_shift_standing_rules_v1';
+const KITCHEN_STORAGE_KEY = 'gan_erp_kitchen_inventory_v1';
+const ISSUES_STORAGE_KEY = 'gan_erp_maintenance_issues_v1';
 const PARENT_DUTIES_TABLE = 'parent_duties';
 
 const DEFAULT_ACCOUNTS: AuthAccount[] = [
@@ -71,6 +91,20 @@ const DEFAULT_ACCOUNTS: AuthAccount[] = [
     password: '123',
     displayName: 'אחראי מתנדבים',
     role: 'volunteer_coord',
+  },
+  {
+    id: 'acc-procurement',
+    username: 'reches',
+    password: '123',
+    displayName: 'אחראי/ת רכש ומטבח',
+    role: 'procurement_lead',
+  },
+  {
+    id: 'acc-treasurer',
+    username: 'gizbar',
+    password: '123',
+    displayName: 'גזבר/ית',
+    role: 'treasurer',
   },
   {
     id: 'acc-ayala',
@@ -111,10 +145,11 @@ function buildAccountsWithStaff(
       member.id.replace(/^st-/, '').replace(/[^a-zA-Z0-9_-]/g, '').toLowerCase() ||
       `staff${idx + 1}`;
     const existing = map.get(accId);
+    const displayName = `${member.staffName} (${member.roleTitle})`;
     if (existing) {
       map.set(accId, {
         ...existing,
-        displayName: `${member.staffName} (${member.roleTitle})`,
+        displayName,
         role: 'staff',
         staffId: member.id,
       });
@@ -123,7 +158,7 @@ function buildAccountsWithStaff(
         id: accId,
         username: baseUsername,
         password: '123',
-        displayName: `${member.staffName} (${member.roleTitle})`,
+        displayName,
         role: 'staff',
         staffId: member.id,
       });
@@ -343,7 +378,8 @@ export default function GanErpFastMvpPage() {
   const extraDutiesSectionRef = useRef<HTMLDivElement | null>(null);
   const previousDutiesRef = useRef<ParentVolunteerDuty[]>([]);
 
-  const [accounts, setAccounts] = useState<AuthAccount[]>(DEFAULT_ACCOUNTS);
+  const [accounts, setAccounts] = useState<AppAccount[]>(DEFAULT_ACCOUNTS as AppAccount[]);
+  const [isUserMgmtOpen, setIsUserMgmtOpen] = useState(false);
   const [currentUser, setCurrentUser] = useState<{
     mode: 'guest_parent' | 'authenticated';
     role: UserRole;
@@ -359,13 +395,41 @@ export default function GanErpFastMvpPage() {
   const [newPasswordInput, setNewPasswordInput] = useState('');
   const [passwordChangeMsg, setPasswordChangeMsg] = useState<string | null>(null);
 
+  const [kitchenItems, setKitchenItems] = useState<KitchenInventoryItem[]>([]);
+  const [maintenanceIssues, setMaintenanceIssues] = useState<MaintenanceIssue[]>([]);
+
+  useEffect(() => {
+    try {
+      const savedKitchen = window.localStorage.getItem(KITCHEN_STORAGE_KEY);
+      if (savedKitchen) setKitchenItems(JSON.parse(savedKitchen));
+      const savedIssues = window.localStorage.getItem(ISSUES_STORAGE_KEY);
+      if (savedIssues) setMaintenanceIssues(JSON.parse(savedIssues));
+    } catch {
+      // מתעלם משגיאות אחסון
+    }
+  }, []);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(KITCHEN_STORAGE_KEY, JSON.stringify(kitchenItems));
+    } catch {}
+  }, [kitchenItems]);
+
+  useEffect(() => {
+    try {
+      window.localStorage.setItem(ISSUES_STORAGE_KEY, JSON.stringify(maintenanceIssues));
+    } catch {}
+  }, [maintenanceIssues]);
+
   const [activeTab, setActiveTab] = useState<ActiveTab>('shifts');
   const [staffSchedules, setStaffSchedules] = useState<StaffMemberSchedule[]>(
     INITIAL_STAFF_SCHEDULES
   );
 
   useEffect(() => {
-    setAccounts((prev) => buildAccountsWithStaff(prev, staffSchedules));
+    setAccounts(
+      (prev) => buildAccountsWithStaff(prev as AuthAccount[], staffSchedules) as AppAccount[]
+    );
   }, [staffSchedules]);
 
   const [parentDuties, setParentDuties] = useState<ParentVolunteerDuty[]>(() =>
@@ -413,9 +477,7 @@ export default function GanErpFastMvpPage() {
       previousDutiesRef.current = merged;
       try {
         window.localStorage.setItem(PARENT_DUTIES_STORAGE_KEY, JSON.stringify(merged));
-      } catch {
-        // מתעלם משגיאות אחסון
-      }
+      } catch {}
       return merged;
     });
   }, [todayDate]);
@@ -447,7 +509,9 @@ export default function GanErpFastMvpPage() {
         if (savedAccounts) {
           const parsed = JSON.parse(savedAccounts);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            setAccounts(buildAccountsWithStaff(parsed, INITIAL_STAFF_SCHEDULES));
+            setAccounts(
+              buildAccountsWithStaff(parsed, INITIAL_STAFF_SCHEDULES) as AppAccount[]
+            );
           }
         }
 
@@ -475,15 +539,16 @@ export default function GanErpFastMvpPage() {
             setActiveTab('shifts');
           }
         }
-      } catch {
-        // מתעלם משגיאות אחסון
-      }
+      } catch {}
 
       const cloudDuties = await fetchDutiesFromSupabase();
       if (cloudDuties && cloudDuties.length > 0) {
         initialDuties = mergeDutiesList(initialDuties, cloudDuties, todayDate);
       }
-
+      const cloudAccounts = await fetchAccountsFromSupabase();
+      if (cloudAccounts && cloudAccounts.length > 0 && active) {
+        setAccounts(cloudAccounts);
+      }
       if (!active) return;
       previousDutiesRef.current = initialDuties;
       setParentDuties(initialDuties);
@@ -491,7 +556,6 @@ export default function GanErpFastMvpPage() {
     }
 
     loadInitialState();
-
     return () => {
       active = false;
     };
@@ -500,29 +564,23 @@ export default function GanErpFastMvpPage() {
   useEffect(() => {
     if (!isDutiesReady) return;
     const handleFocus = () => {
-      syncFromCloud();
+      void syncFromCloud();
     };
     window.addEventListener('focus', handleFocus);
-    return () => {
-      window.removeEventListener('focus', handleFocus);
-    };
+    return () => window.removeEventListener('focus', handleFocus);
   }, [isDutiesReady, syncFromCloud]);
 
   useEffect(() => {
     try {
       window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(accounts));
-    } catch {
-      // מתעלם משגיאות אחסון
-    }
+    } catch {}
   }, [accounts]);
 
   useEffect(() => {
     if (!isDutiesReady) return;
     try {
       window.localStorage.setItem(PARENT_DUTIES_STORAGE_KEY, JSON.stringify(parentDuties));
-    } catch {
-      // מתעלם משגיאות אחסון
-    }
+    } catch {}
 
     const prevMap = new Map<string, ParentVolunteerDuty>();
     for (const d of previousDutiesRef.current) {
@@ -551,9 +609,7 @@ export default function GanErpFastMvpPage() {
         PARENT_SHIFT_RULES_STORAGE_KEY,
         JSON.stringify(parentShiftRules)
       );
-    } catch {
-      // מתעלם משגיאות אחסון
-    }
+    } catch {}
   }, [parentShiftRules, isDutiesReady]);
 
   useEffect(() => {
@@ -563,9 +619,7 @@ export default function GanErpFastMvpPage() {
       } else {
         window.localStorage.removeItem(SESSION_STORAGE_KEY);
       }
-    } catch {
-      // מתעלם משגיאות אחסון
-    }
+    } catch {}
   }, [currentUser]);
 
   const role: UserRole = currentUser?.role ?? 'parent';
@@ -573,6 +627,35 @@ export default function GanErpFastMvpPage() {
   const isStaffUser = role === 'staff';
   const isAdminManager =
     role === 'admin' || role === 'shift_manager' || role === 'volunteer_coord';
+
+  const canManageProcurement =
+    role === 'admin' || role === 'procurement_lead' || role === 'treasurer';
+  const canManageMaintenance = isAdminManager || isStaffUser;
+  const reporterName = currentUser?.displayName ?? 'הורה אורח';
+
+  const kitchenQueue = useMemo(() => {
+    let out = 0;
+    let low = 0;
+    let ordered = 0;
+    for (const item of kitchenItems) {
+      if (item.status === 'out') out += 1;
+      else if (item.status === 'low') low += 1;
+      else if (item.status === 'ordered') ordered += 1;
+    }
+    return { out, low, ordered };
+  }, [kitchenItems]);
+
+  const maintenanceSummary = useMemo(() => {
+    let open = 0;
+    let inProgress = 0;
+    let resolved = 0;
+    for (const issue of maintenanceIssues) {
+      if (issue.status === 'open') open += 1;
+      else if (issue.status === 'in_progress') inProgress += 1;
+      else if (issue.status === 'resolved') resolved += 1;
+    }
+    return { open, inProgress, resolved };
+  }, [maintenanceIssues]);
 
   const openDutiesAll = useMemo(() => {
     const seenKeys = new Set<string>();
@@ -595,11 +678,8 @@ export default function GanErpFastMvpPage() {
     let nextWeek = 0;
     for (const d of openDutiesAll) {
       const wIso = getDutyWeekIso(d.dateIso, d.weekStartIso);
-      if (wIso === currentWeekIso) {
-        currentWeek += 1;
-      } else if (wIso === nextWeekIso) {
-        nextWeek += 1;
-      }
+      if (wIso === currentWeekIso) currentWeek += 1;
+      else if (wIso === nextWeekIso) nextWeek += 1;
     }
     return { currentWeek, nextWeek };
   }, [openDutiesAll, currentWeekIso, nextWeekIso]);
@@ -618,40 +698,50 @@ export default function GanErpFastMvpPage() {
       seenOpenKitchenKeys.add(uniqueKey);
 
       const wIso = getDutyWeekIso(d.dateIso, d.weekStartIso);
-      if (wIso === currentWeekIso) {
-        currentWeek += 1;
-      } else if (wIso === nextWeekIso) {
-        nextWeek += 1;
-      }
+      if (wIso === currentWeekIso) currentWeek += 1;
+      else if (wIso === nextWeekIso) nextWeek += 1;
     }
 
     return { currentWeek, nextWeek };
   }, [parentDuties, currentWeekIso, nextWeekIso]);
 
   const handleShortageStatsChange = useCallback((stats: StaffShortageReport) => {
-    setStaffShortageStats({
-      currentWeekShortages: stats.currentWeekShortages,
-      currentWeekOpenedForParents: stats.currentWeekOpenedForParents,
-      nextWeekShortages: stats.nextWeekShortages,
-      nextWeekOpenedForParents: stats.nextWeekOpenedForParents,
-      upcomingWeekShortages: stats.upcomingWeekShortages,
-      upcomingWeekOpenedForParents: stats.upcomingWeekOpenedForParents,
-    });
+    setStaffShortageStats((prev) =>
+      prev.currentWeekShortages === stats.currentWeekShortages &&
+      prev.currentWeekOpenedForParents === stats.currentWeekOpenedForParents &&
+      prev.nextWeekShortages === stats.nextWeekShortages &&
+      prev.nextWeekOpenedForParents === stats.nextWeekOpenedForParents &&
+      prev.upcomingWeekShortages === stats.upcomingWeekShortages &&
+      prev.upcomingWeekOpenedForParents === stats.upcomingWeekOpenedForParents
+        ? prev
+        : {
+            currentWeekShortages: stats.currentWeekShortages,
+            currentWeekOpenedForParents: stats.currentWeekOpenedForParents,
+            nextWeekShortages: stats.nextWeekShortages,
+            nextWeekOpenedForParents: stats.nextWeekOpenedForParents,
+            upcomingWeekShortages: stats.upcomingWeekShortages,
+            upcomingWeekOpenedForParents: stats.upcomingWeekOpenedForParents,
+          }
+    );
   }, []);
 
-  const standaloneDuties = useMemo(() => {
-    return parentDuties.filter((d) => d.kind === 'general_volunteer');
-  }, [parentDuties]);
+  const standaloneDuties = useMemo(
+    () => parentDuties.filter((d) => d.kind === 'general_volunteer'),
+    [parentDuties]
+  );
 
-  const openStandaloneDutiesCount = useMemo(() => {
-    return standaloneDuties.filter(
-      (d) => !d.assignedParentFullName?.trim() && d.status !== 'rejected'
-    ).length;
-  }, [standaloneDuties]);
+  const openStandaloneDutiesCount = useMemo(
+    () =>
+      standaloneDuties.filter(
+        (d) => !d.assignedParentFullName?.trim() && d.status !== 'rejected'
+      ).length,
+    [standaloneDuties]
+  );
 
-  const unscheduledFlexibleOpenDuties = useMemo(() => {
-    return openDutiesAll.filter((d) => !d.dateIso);
-  }, [openDutiesAll]);
+  const unscheduledFlexibleOpenDuties = useMemo(
+    () => openDutiesAll.filter((d) => !d.dateIso),
+    [openDutiesAll]
+  );
 
   const openDutiesMonthWeeks = useMemo(() => {
     const year = dutiesMonthCursor.getFullYear();
@@ -665,9 +755,7 @@ export default function GanErpFastMvpPage() {
         const dIso = toIsoDate(dDate);
 
         const dayOpenDuties = openDutiesAll.filter((duty) => {
-          if (duty.dateIso) {
-            return duty.dateIso === dIso;
-          }
+          if (duty.dateIso) return duty.dateIso === dIso;
           return duty.weekStartIso === wIso && duty.dayKey === dayMeta.key;
         });
 
@@ -692,17 +780,16 @@ export default function GanErpFastMvpPage() {
     });
   }, [dutiesMonthCursor, openDutiesAll]);
 
-  const monthTotalOpenDatedDutiesCount = useMemo(() => {
-    return openDutiesMonthWeeks.reduce((acc, w) => acc + w.weekOpenCount, 0);
-  }, [openDutiesMonthWeeks]);
+  const monthTotalOpenDatedDutiesCount = useMemo(
+    () => openDutiesMonthWeeks.reduce((acc, w) => acc + w.weekOpenCount, 0),
+    [openDutiesMonthWeeks]
+  );
 
   function persistDuties(nextDuties: ParentVolunteerDuty[]) {
     setParentDuties(nextDuties);
     try {
       window.localStorage.setItem(PARENT_DUTIES_STORAGE_KEY, JSON.stringify(nextDuties));
-    } catch {
-      // מתעלם משגיאות אחסון
-    }
+    } catch {}
   }
 
   function handleStaffOrAdminLogin(e: React.FormEvent) {
@@ -711,7 +798,7 @@ export default function GanErpFastMvpPage() {
     const cleanUser = loginUsername.trim().toLowerCase();
     const cleanPass = loginPassword.trim();
 
-    const found = accounts.find(
+    const found = (accounts as AuthAccount[]).find(
       (acc) => acc.username.toLowerCase() === cleanUser && acc.password === cleanPass
     );
 
@@ -720,14 +807,13 @@ export default function GanErpFastMvpPage() {
       return;
     }
 
-    const session = {
-      mode: 'authenticated' as const,
+    setCurrentUser({
+      mode: 'authenticated',
       role: found.role,
       displayName: found.displayName,
       username: found.username,
       staffId: found.staffId,
-    };
-    setCurrentUser(session);
+    });
     setActiveTab('shifts');
     setLoginUsername('');
     setLoginPassword('');
@@ -747,15 +833,15 @@ export default function GanErpFastMvpPage() {
     }
 
     setAccounts((prev) => {
-      const updated = prev.map((acc) =>
+      const updated = (prev as AuthAccount[]).map((acc) =>
         acc.username === currentUser.username ? { ...acc, password: trimmed } : acc
       );
       try {
         window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updated));
-      } catch {
-        // מתעלם משגיאות אחסון
-      }
-      return updated;
+      } catch {}
+      const target = updated.find((acc) => acc.username === currentUser.username);
+      if (target) void upsertAccountToSupabase(target as unknown as AppAccount);
+      return updated as AppAccount[];
     });
 
     setNewPasswordInput('');
@@ -778,6 +864,7 @@ export default function GanErpFastMvpPage() {
     setDutyFeedback(null);
     setPasswordChangeMsg(null);
     setNewPasswordInput('');
+    setIsUserMgmtOpen(false);
   }
 
   function handleCreateManualVolunteerDuty(e: React.FormEvent) {
@@ -857,7 +944,7 @@ export default function GanErpFastMvpPage() {
       changedDuty = {
         ...parentDuties[existingIdx],
         assignedParentFullName: params.fullName,
-        status: 'assigned' as const,
+        status: 'assigned',
         rejectedReason: undefined,
       };
       nextDuties = parentDuties.map((d, idx) => (idx === existingIdx ? changedDuty : d));
@@ -906,16 +993,14 @@ export default function GanErpFastMvpPage() {
       updatedDuty = {
         ...d,
         assignedParentFullName: fullName,
-        status: 'assigned' as const,
+        status: 'assigned',
         rejectedReason: undefined,
       };
       return updatedDuty;
     });
 
     persistDuties(nextDuties);
-    if (updatedDuty) {
-      void upsertDutyToSupabase(updatedDuty);
-    }
+    if (updatedDuty) void upsertDutyToSupabase(updatedDuty);
     setParentFirstName('');
     setParentLastName('');
     setActiveSignupKey(null);
@@ -933,16 +1018,14 @@ export default function GanErpFastMvpPage() {
       updatedDuty = {
         ...d,
         assignedParentFullName: '',
-        status: 'open' as const,
+        status: 'open',
         rejectedReason: 'נדחה ע"י אדמין — פתוח שוב להרשמה',
       };
       return updatedDuty;
     });
 
     persistDuties(nextDuties);
-    if (updatedDuty) {
-      void upsertDutyToSupabase(updatedDuty);
-    }
+    if (updatedDuty) void upsertDutyToSupabase(updatedDuty);
     setDutyFeedback('שיבוץ ההורה בוטל והמשבצת נפתחה מחדש להרשמה.');
   }
 
@@ -1045,7 +1128,7 @@ export default function GanErpFastMvpPage() {
   }
 
   const showExtraDutiesSection =
-    isParentGuest || (isAdminManager && activeTab === 'parent_duties');
+  activeTab === 'parent_duties' || (isParentGuest && activeTab === 'shifts');
 
   function renderAdminAssignForm(dutyId: string, compact: boolean = false) {
     return (
@@ -1133,6 +1216,17 @@ export default function GanErpFastMvpPage() {
               </button>
             )}
 
+            {role === 'admin' && (
+              <button
+                type="button"
+                onClick={() => setIsUserMgmtOpen((prev) => !prev)}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-slate-300 bg-slate-100 hover:bg-slate-200 px-3 py-1.5 text-xs font-semibold text-slate-800 cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5 text-teal-700" />
+                <span>{isUserMgmtOpen ? 'סגור ניהול משתמשים' : 'ניהול משתמשים'}</span>
+              </button>
+            )}
+
             <div className="inline-flex items-center gap-1.5 bg-slate-100 rounded-xl px-3 py-1.5 border border-slate-200 text-xs font-semibold text-slate-800">
               <ShieldCheck className="w-4 h-4 text-teal-700 shrink-0" />
               <span>
@@ -1176,7 +1270,7 @@ export default function GanErpFastMvpPage() {
         )}
       </header>
 
-      <div className="max-w-6xl w-full mx-auto flex-1 flex gap-6 px-4 pt-5">
+      <div className="max-w-6xl w-full mx-auto flex-1 flex flex-col md:flex-row gap-6 px-4 pt-5">
         {!isParentGuest && (
           <aside className="hidden md:flex flex-col w-56 shrink-0 gap-1.5">
             {isAdminManager && (
@@ -1209,6 +1303,32 @@ export default function GanErpFastMvpPage() {
               </button>
             )}
 
+            <button
+              type="button"
+              onClick={() => setActiveTab('kitchen')}
+              className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium text-right transition cursor-pointer ${
+                activeTab === 'kitchen'
+                  ? 'bg-teal-700 text-white shadow-xs'
+                  : 'text-slate-700 hover:bg-slate-200/70'
+              }`}
+            >
+              <ShoppingCart className="w-4 h-4 shrink-0" />
+              <span>מלאי והזמנות</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab('maintenance')}
+              className={`flex items-center gap-2.5 px-3.5 py-2.5 rounded-xl text-sm font-medium text-right transition cursor-pointer ${
+                activeTab === 'maintenance'
+                  ? 'bg-teal-700 text-white shadow-xs'
+                  : 'text-slate-700 hover:bg-slate-200/70'
+              }`}
+            >
+              <Wrench className="w-4 h-4 shrink-0" />
+              <span>תקלות בינוי</span>
+            </button>
+
             {isAdminManager && (
               <button
                 type="button"
@@ -1227,6 +1347,98 @@ export default function GanErpFastMvpPage() {
         )}
 
         <main className="flex-1 min-w-0 space-y-6">
+          {isParentGuest && (
+            <div className="flex flex-wrap gap-2">
+              <button
+                type="button"
+                onClick={() => setActiveTab('shifts')}
+                className={`px-3 py-2 rounded-xl text-sm font-semibold border cursor-pointer ${
+                  activeTab === 'shifts'
+                    ? 'bg-teal-700 text-white border-teal-700'
+                    : 'bg-white text-slate-800 border-slate-200'
+                }`}
+              >
+                לוח שיבוצים
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('kitchen')}
+                className={`px-3 py-2 rounded-xl text-sm font-semibold border cursor-pointer ${
+                  activeTab === 'kitchen'
+                    ? 'bg-teal-700 text-white border-teal-700'
+                    : 'bg-white text-slate-800 border-slate-200'
+                }`}
+              >
+                מלאי והזמנות
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('maintenance')}
+                className={`px-3 py-2 rounded-xl text-sm font-semibold border cursor-pointer ${
+                  activeTab === 'maintenance'
+                    ? 'bg-teal-700 text-white border-teal-700'
+                    : 'bg-white text-slate-800 border-slate-200'
+                }`}
+              >
+                תקלות בינוי
+              </button>
+            </div>
+          )}
+{role === 'admin' && (
+  <UserManagementPanel
+    isOpen={isUserMgmtOpen}
+    onClose={() => setIsUserMgmtOpen(false)}
+    accounts={accounts}
+    currentUsername={currentUser?.username}
+    onCreateAccount={async (newAccount: AppAccount) => {
+      try {
+        await upsertAccountToSupabase(newAccount);
+        setAccounts((prev) => {
+          const exists = prev.some((p) => p.id === newAccount.id);
+          return exists
+            ? prev.map((p) => (p.id === newAccount.id ? newAccount : p))
+            : [newAccount, ...prev];
+        });
+        return true;
+      } catch {
+        return false;
+      }
+    }}
+    onUpdateRole={async (accountId: string, nextRole: Exclude<UserRole, 'parent'>) => {
+      try {
+        const current = accounts.find((p) => p.id === accountId);
+        if (!current) return false;
+        const updated: AppAccount = { ...current, role: nextRole };
+        await upsertAccountToSupabase(updated);
+        setAccounts((prev) => prev.map((p) => (p.id === accountId ? updated : p)));
+        return true;
+      } catch {
+        return false;
+      }
+    }}
+    onResetPassword={async (accountId: string, newPassword: string) => {
+      try {
+        const current = accounts.find((p) => p.id === accountId);
+        if (!current) return false;
+        const updated = { ...current, password: newPassword } as AppAccount;
+        await upsertAccountToSupabase(updated);
+        setAccounts((prev) => prev.map((p) => (p.id === accountId ? updated : p)));
+        return true;
+      } catch {
+        return false;
+      }
+    }}
+    onDeleteAccount={async (accountId: string) => {
+      try {
+        await deleteAccountFromSupabase(accountId);
+        setAccounts((prev) => prev.filter((p) => p.id !== accountId));
+        return true;
+      } catch {
+        return false;
+      }
+    }}
+  />
+)}
           {dutyFeedback && (
             <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-semibold text-emerald-900 flex items-center justify-between gap-2">
               <span>{dutyFeedback}</span>
@@ -1249,13 +1461,72 @@ export default function GanErpFastMvpPage() {
                 nextWeekOpenedForParents: staffShortageStats.nextWeekOpenedForParents,
               }}
               kitchenShortages={openKitchenSplit}
+              kitchenQueue={kitchenQueue}
+              maintenanceSummary={maintenanceSummary}
               openDutiesSplit={openDutiesSplit}
               onNavigateToShifts={() => setActiveTab('shifts')}
               onNavigateToParentDuties={() => setActiveTab('parent_duties')}
+              onNavigateToKitchen={() => setActiveTab('kitchen')}
+              onNavigateToMaintenance={() => setActiveTab('maintenance')}
             />
           )}
 
-          {(isParentGuest || (activeTab === 'shifts' && (isAdminManager || isStaffUser))) && (
+          {activeTab === 'kitchen' && (
+            <KitchenProcurementModule
+              items={kitchenItems}
+              canManageProcurement={canManageProcurement}
+              reporterName={reporterName}
+              reporterRole={role}
+              onReportShortage={(payload) => {
+                const nextItem: KitchenInventoryItem = {
+                  id: `kit-${Date.now()}`,
+                  ...payload,
+                  updatedAtIso: new Date().toISOString(),
+                };
+                setKitchenItems((prev) => [nextItem, ...prev]);
+              }}
+              onUpdateStatus={(id, status: InventoryStatus) => {
+                setKitchenItems((prev) =>
+                  prev.map((item) =>
+                    item.id === id
+                      ? { ...item, status, updatedAtIso: new Date().toISOString() }
+                      : item
+                  )
+                );
+              }}
+              onDeleteItem={(id) => {
+                setKitchenItems((prev) => prev.filter((item) => item.id !== id));
+              }}
+            />
+          )}
+
+          {activeTab === 'maintenance' && (
+            <MaintenanceIssuesModule
+              issues={maintenanceIssues}
+              canManage={canManageMaintenance}
+              reporterName={reporterName}
+              reporterRole={role}
+              onAddIssue={(payload) => {
+                const nextIssue: MaintenanceIssue = {
+                  id: `iss-${Date.now()}`,
+                  ...payload,
+                  status: 'open',
+                  createdAtIso: new Date().toISOString(),
+                };
+                setMaintenanceIssues((prev) => [nextIssue, ...prev]);
+              }}
+              onUpdateStatus={(id, status: IssueStatus) => {
+                setMaintenanceIssues((prev) =>
+                  prev.map((issue) => (issue.id === id ? { ...issue, status } : issue))
+                );
+              }}
+              onDeleteIssue={(id) => {
+                setMaintenanceIssues((prev) => prev.filter((issue) => issue.id !== id));
+              }}
+            />
+          )}
+
+          {activeTab === 'shifts' && (isParentGuest || isAdminManager || isStaffUser) && (
             <StaffScheduleModule
               role={role}
               roleLabel={ROLE_LABELS[role]}
@@ -1773,12 +2044,12 @@ export default function GanErpFastMvpPage() {
       </div>
 
       {!isParentGuest && (
-        <nav className="md:hidden fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 grid grid-cols-3 z-20">
+        <nav className="md:hidden fixed bottom-0 inset-x-0 bg-white border-t border-slate-200 flex items-center justify-around overflow-x-auto z-20">
           {isAdminManager && (
             <button
               type="button"
               onClick={() => setActiveTab('dashboard')}
-              className={`flex flex-col items-center justify-center py-2 px-1 text-[11px] font-medium ${
+              className={`flex flex-col items-center justify-center py-2 px-2 text-[11px] font-medium whitespace-nowrap ${
                 activeTab === 'dashboard' ? 'text-teal-700 font-bold' : 'text-slate-500'
               }`}
             >
@@ -1791,20 +2062,42 @@ export default function GanErpFastMvpPage() {
             <button
               type="button"
               onClick={() => setActiveTab('shifts')}
-              className={`flex flex-col items-center justify-center py-2 px-1 text-[11px] font-medium ${
+              className={`flex flex-col items-center justify-center py-2 px-2 text-[11px] font-medium whitespace-nowrap ${
                 activeTab === 'shifts' ? 'text-teal-700 font-bold' : 'text-slate-500'
               }`}
             >
               <CalendarCheck2 className="w-4 h-4 mb-0.5" />
-              <span>לוח שיבוצים</span>
+              <span>שיבוצים</span>
             </button>
           )}
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('kitchen')}
+            className={`flex flex-col items-center justify-center py-2 px-2 text-[11px] font-medium whitespace-nowrap ${
+                activeTab === 'kitchen' ? 'text-teal-700 font-bold' : 'text-slate-500'
+            }`}
+          >
+            <ShoppingCart className="w-4 h-4 mb-0.5" />
+            <span>מלאי</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={() => setActiveTab('maintenance')}
+            className={`flex flex-col items-center justify-center py-2 px-2 text-[11px] font-medium whitespace-nowrap ${
+                activeTab === 'maintenance' ? 'text-teal-700 font-bold' : 'text-slate-500'
+            }`}
+          >
+            <Wrench className="w-4 h-4 mb-0.5" />
+            <span>תקלות</span>
+          </button>
 
           {isAdminManager && (
             <button
               type="button"
               onClick={() => setActiveTab('parent_duties')}
-              className={`flex flex-col items-center justify-center py-2 px-1 text-[11px] font-medium ${
+              className={`flex flex-col items-center justify-center py-2 px-2 text-[11px] font-medium whitespace-nowrap ${
                 activeTab === 'parent_duties' ? 'text-teal-700 font-bold' : 'text-slate-500'
               }`}
             >
