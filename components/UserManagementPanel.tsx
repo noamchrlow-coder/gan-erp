@@ -89,7 +89,7 @@ export default function UserManagementPanel({
     setDefaultPassword(DEFAULT_PASSWORD);
     setFeedback({
       type: 'ok',
-      text: `נוצר חשבון עבור ${cleanDisplayName} (${cleanUsername}) עם סיסמת ברירת מחדל "${cleanPassword}".`,
+      text: `שרת החשבונות אישר את יצירת המשתמש ${cleanDisplayName} (${cleanUsername}).`,
     });
   }
 
@@ -114,7 +114,7 @@ export default function UserManagementPanel({
       ok
         ? {
             type: 'ok',
-            text: `הסיסמה של ${acc.displayName} אופסה ל-"${DEFAULT_PASSWORD}".`,
+            text: `שרת החשבונות אישר את איפוס הסיסמה של ${acc.displayName}.`,
           }
         : { type: 'err', text: 'לא ניתן לאפס סיסמה ב-Supabase.' }
     );
@@ -145,7 +145,7 @@ export default function UserManagementPanel({
             <div>
               <h2 className="text-lg font-bold text-slate-900">ניהול משתמשים והרשאות</h2>
               <p className="text-xs text-slate-500">
-                כל המשתמשים, ההרשאות והסיסמאות נשמרים בדאטאבייס המשותף (Supabase).
+                חשבונות דמו בלבד. שינויים מוצגים רק אחרי אישור משרת החשבונות. אין להזין סיסמאות אמיתיות.
               </p>
             </div>
           </div>
@@ -161,6 +161,7 @@ export default function UserManagementPanel({
 
         {feedback && (
           <div
+            role={feedback.type === 'ok' ? 'status' : 'alert'}
             className={`rounded-xl px-3.5 py-2.5 text-xs font-semibold border ${
               feedback.type === 'ok'
                 ? 'bg-emerald-50 border-emerald-200 text-emerald-900'
@@ -225,7 +226,8 @@ export default function UserManagementPanel({
                 סיסמת ברירת מחדל
               </label>
               <input
-                type="text"
+                type="password"
+                autoComplete="new-password"
                 value={defaultPassword}
                 onChange={(e) => setDefaultPassword(e.target.value)}
                 className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-sm"

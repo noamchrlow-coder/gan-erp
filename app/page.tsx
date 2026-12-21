@@ -6,7 +6,9 @@ import {
   AppAccount,
   deleteAccountFromSupabase,
   fetchAccountsFromSupabase,
-  upsertAccountToSupabase,
+  createAccountInSupabase,
+  updateAccountPasswordInSupabase,
+  updateAccountRoleInSupabase,
 } from '@/lib/domain/accountsApi';
 import {
   ArrowDown,
@@ -51,7 +53,10 @@ import MaintenanceIssuesModule, {
   MaintenanceIssue,
 } from '@/components/MaintenanceIssuesModule';
 
-type ActiveTab = 'dashboard' | 'shifts' | 'parent_duties' | 'kitchen' | 'maintenance';
+import { confirmDutyClaim, type DutyClaimResult } from '@/lib/domain/dutyClaim';
+import { hasDatedDutyEnded } from '@/lib/domain/dutySignupWindow';
+import { defaultTabForRole, type ActiveTab } from '@/lib/domain/workspaceTabs';
+import { useDemoReportList } from '@/lib/domain/useDemoReportList';
 
 interface AuthAccount {
   id: string;
@@ -64,8 +69,8 @@ interface AuthAccount {
 
 const AUTH_STORAGE_KEY = 'gan_erp_fast_auth_accounts_v1';
 const SESSION_STORAGE_KEY = 'gan_erp_fast_session_v1';
-export const PARENT_DUTIES_STORAGE_KEY = 'gan_erp_parent_volunteer_duties_v2';
-export const PARENT_SHIFT_RULES_STORAGE_KEY = 'gan_erp_parent_shift_standing_rules_v1';
+const PARENT_DUTIES_STORAGE_KEY = 'gan_erp_parent_volunteer_duties_v2';
+const PARENT_SHIFT_RULES_STORAGE_KEY = 'gan_erp_parent_shift_standing_rules_v1';
 const KITCHEN_STORAGE_KEY = 'gan_erp_kitchen_inventory_v1';
 const ISSUES_STORAGE_KEY = 'gan_erp_maintenance_issues_v1';
 const PARENT_DUTIES_TABLE = 'parent_duties';
@@ -231,7 +236,7 @@ function getMonthWeekSundays(year: number, monthIndex0Based: number): Date[] {
   return weeks;
 }
 
-export function ensureAutomaticKitchenDuties(
+function ensureAutomaticKitchenDuties(
   existingDuties: ParentVolunteerDuty[],
   referenceDate: Date = BUILD_FALLBACK_DATE
 ): ParentVolunteerDuty[] {
@@ -355,6 +360,32 @@ async function upsertDutyToSupabase(duty: ParentVolunteerDuty): Promise<void> {
   );
 }
 
+async function claimDutyInSupabase(duty: ParentVolunteerDuty): Promise<DutyClaimResult> {
+  const db = supabase;
+  if (!db) return 'unconfirmed';
+  const row = { id: duty.id, data: duty, updated_at: new Date().toISOString() };
+  return confirmDutyClaim({
+    updateIfOpen: async () => {
+      const { data, error } = await db.from(PARENT_DUTIES_TABLE)
+        .update({ data: row.data, updated_at: row.updated_at })
+        .eq('id', row.id)
+        .eq('data->>status', 'open')
+        .select('id')
+        .maybeSingle();
+      if (error) throw error;
+      return data?.id === row.id;
+    },
+    insertIfMissing: async () => {
+      const { data, error } = await db.from(PARENT_DUTIES_TABLE)
+        .upsert(row, { onConflict: 'id', ignoreDuplicates: true })
+        .select('id')
+        .maybeSingle();
+      if (error) throw error;
+      return data?.id === row.id;
+    },
+  });
+}
+
 async function deleteDutyFromSupabase(dutyId: string): Promise<void> {
   if (!supabase || !dutyId) return;
   await supabase.from(PARENT_DUTIES_TABLE).delete().eq('id', dutyId);
@@ -393,33 +424,14 @@ export default function GanErpFastMvpPage() {
   const [loginError, setLoginError] = useState<string | null>(null);
 
   const [newPasswordInput, setNewPasswordInput] = useState('');
-  const [passwordChangeMsg, setPasswordChangeMsg] = useState<string | null>(null);
+  const [passwordChangeMsg, setPasswordChangeMsg] = useState<{ ok: boolean; text: string } | null>(null);
+  const [isChangingPassword, setIsChangingPassword] = useState(false);
+  const changingPassword = useRef(false);
 
-  const [kitchenItems, setKitchenItems] = useState<KitchenInventoryItem[]>([]);
-  const [maintenanceIssues, setMaintenanceIssues] = useState<MaintenanceIssue[]>([]);
-
-  useEffect(() => {
-    try {
-      const savedKitchen = window.localStorage.getItem(KITCHEN_STORAGE_KEY);
-      if (savedKitchen) setKitchenItems(JSON.parse(savedKitchen));
-      const savedIssues = window.localStorage.getItem(ISSUES_STORAGE_KEY);
-      if (savedIssues) setMaintenanceIssues(JSON.parse(savedIssues));
-    } catch {
-      // מתעלם משגיאות אחסון
-    }
-  }, []);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(KITCHEN_STORAGE_KEY, JSON.stringify(kitchenItems));
-    } catch {}
-  }, [kitchenItems]);
-
-  useEffect(() => {
-    try {
-      window.localStorage.setItem(ISSUES_STORAGE_KEY, JSON.stringify(maintenanceIssues));
-    } catch {}
-  }, [maintenanceIssues]);
+  const inventory = useDemoReportList<KitchenInventoryItem>(KITCHEN_STORAGE_KEY);
+  const maintenance = useDemoReportList<MaintenanceIssue>(ISSUES_STORAGE_KEY);
+  const kitchenItems = inventory.items;
+  const maintenanceIssues = maintenance.items;
 
   const [activeTab, setActiveTab] = useState<ActiveTab>('shifts');
   const [staffSchedules, setStaffSchedules] = useState<StaffMemberSchedule[]>(
@@ -467,6 +479,9 @@ export default function GanErpFastMvpPage() {
   const [parentFirstName, setParentFirstName] = useState('');
   const [parentLastName, setParentLastName] = useState('');
   const [dutyFeedback, setDutyFeedback] = useState<string | null>(null);
+  const [signupError, setSignupError] = useState<string | null>(null);
+  const [signupPending, setSignupPending] = useState(false);
+  const claimPending = useRef(false);
 
   const syncFromCloud = useCallback(async () => {
     const cloudDuties = await fetchDutiesFromSupabase();
@@ -536,7 +551,7 @@ export default function GanErpFastMvpPage() {
           const parsedSession = JSON.parse(savedSession);
           if (parsedSession && parsedSession.role) {
             setCurrentUser(parsedSession);
-            setActiveTab('shifts');
+            setActiveTab(defaultTabForRole(parsedSession.role));
           }
         }
       } catch {}
@@ -582,6 +597,10 @@ export default function GanErpFastMvpPage() {
       window.localStorage.setItem(PARENT_DUTIES_STORAGE_KEY, JSON.stringify(parentDuties));
     } catch {}
 
+    if (currentUser?.mode !== 'authenticated') {
+      previousDutiesRef.current = parentDuties;
+      return;
+    }
     const prevMap = new Map<string, ParentVolunteerDuty>();
     for (const d of previousDutiesRef.current) {
       prevMap.set(d.id, d);
@@ -590,7 +609,12 @@ export default function GanErpFastMvpPage() {
     for (const d of parentDuties) {
       nextMap.set(d.id, d);
       const prev = prevMap.get(d.id);
-      if (!prev || JSON.stringify(prev) !== JSON.stringify(d)) {
+      if (!prev && d.status === 'open' && supabase) {
+        void supabase.from(PARENT_DUTIES_TABLE).upsert(
+          { id: d.id, data: d, updated_at: new Date().toISOString() },
+          { onConflict: 'id', ignoreDuplicates: true }
+        ).then(() => undefined);
+      } else if (!prev || JSON.stringify(prev) !== JSON.stringify(d)) {
         void upsertDutyToSupabase(d);
       }
     }
@@ -600,7 +624,7 @@ export default function GanErpFastMvpPage() {
       }
     }
     previousDutiesRef.current = parentDuties;
-  }, [parentDuties, isDutiesReady]);
+  }, [parentDuties, isDutiesReady, currentUser?.mode]);
 
   useEffect(() => {
     if (!isDutiesReady) return;
@@ -814,38 +838,41 @@ export default function GanErpFastMvpPage() {
       username: found.username,
       staffId: found.staffId,
     });
-    setActiveTab('shifts');
+    setActiveTab(defaultTabForRole(found.role));
     setLoginUsername('');
     setLoginPassword('');
     setPasswordChangeMsg(null);
   }
 
-  function handleChangePassword(e: React.FormEvent) {
+  async function handleChangePassword(e: React.FormEvent) {
     e.preventDefault();
+    if (changingPassword.current || currentUser?.mode !== 'authenticated') return;
     setPasswordChangeMsg(null);
-    if (!currentUser || currentUser.mode !== 'authenticated' || !currentUser.username) {
-      return;
-    }
+    const target = accounts.find((account) => account.username === currentUser.username);
     const trimmed = newPasswordInput.trim();
-    if (trimmed.length < 3) {
-      setPasswordChangeMsg('הסיסמה חייבת להכיל לפחות 3 תווים.');
+    if (!target || trimmed.length < 3) {
+      setPasswordChangeMsg({ ok: false, text: 'יש להזין סיסמה באורך שלושה תווים לפחות עבור חשבון קיים.' });
       return;
     }
 
-    setAccounts((prev) => {
-      const updated = (prev as AuthAccount[]).map((acc) =>
-        acc.username === currentUser.username ? { ...acc, password: trimmed } : acc
-      );
-      try {
-        window.localStorage.setItem(AUTH_STORAGE_KEY, JSON.stringify(updated));
-      } catch {}
-      const target = updated.find((acc) => acc.username === currentUser.username);
-      if (target) void upsertAccountToSupabase(target as unknown as AppAccount);
-      return updated as AppAccount[];
-    });
-
-    setNewPasswordInput('');
-    setPasswordChangeMsg('הסיסמה עודכנה בהצלחה.');
+    changingPassword.current = true;
+    setIsChangingPassword(true);
+    try {
+      if (!(await updateAccountPasswordInSupabase(target.id, trimmed))) {
+        setPasswordChangeMsg({ ok: false, text: 'שרת החשבונות לא אישר את שינוי הסיסמה. הסיסמה בדפדפן לא שונתה.' });
+        return;
+      }
+      setAccounts((prev) => prev.map((account) =>
+        account.id === target.id ? { ...account, password: trimmed } : account
+      ));
+      setNewPasswordInput('');
+      setPasswordChangeMsg({ ok: true, text: 'שרת החשבונות אישר את שינוי הסיסמה.' });
+    } catch {
+      setPasswordChangeMsg({ ok: false, text: 'לא התקבל אישור לשינוי הסיסמה. נסו שוב לאחר בדיקת החיבור.' });
+    } finally {
+      changingPassword.current = false;
+      setIsChangingPassword(false);
+    }
   }
 
   function handleEnterAsGuestParent() {
@@ -862,6 +889,7 @@ export default function GanErpFastMvpPage() {
     setCurrentUser(null);
     setActiveSignupKey(null);
     setDutyFeedback(null);
+    setSignupError(null);
     setPasswordChangeMsg(null);
     setNewPasswordInput('');
     setIsUserMgmtOpen(false);
@@ -909,7 +937,7 @@ export default function GanErpFastMvpPage() {
     setDutyFeedback(`נוספה התנדבות כללית חדשה: "${created.title}".`);
   }
 
-  function handleParentSignupForSlot(params: {
+  async function handleParentSignupForSlot(params: {
     slotKey: string;
     fullName: string;
     kind: 'kitchen_duty' | 'group_shift';
@@ -922,6 +950,7 @@ export default function GanErpFastMvpPage() {
     endTime: string;
     group?: 'infants' | 'toddlers' | 'preschool';
   }) {
+    if (!isParentGuest || claimPending.current) return;
     const existingIdx = parentDuties.findIndex(
       (d) =>
         d.id === params.slotKey ||
@@ -937,17 +966,24 @@ export default function GanErpFastMvpPage() {
           d.status !== 'rejected')
     );
 
-    let nextDuties: ParentVolunteerDuty[];
+    const existingDuty = parentDuties[existingIdx];
+    if (hasDatedDutyEnded(existingDuty?.dateIso ?? params.dateIso, existingDuty?.endTime ?? params.endTime)) {
+      setSignupError('המשמרת כבר הסתיימה ולא ניתן להירשם.');
+      return;
+    }
+    if (existingDuty && (existingDuty.status !== 'open' || existingDuty.assignedParentFullName?.trim())) {
+      setSignupError('המקום כבר אינו פתוח להרשמה.');
+      return;
+    }
     let changedDuty: ParentVolunteerDuty;
 
-    if (existingIdx >= 0) {
+    if (existingDuty) {
       changedDuty = {
-        ...parentDuties[existingIdx],
+        ...existingDuty,
         assignedParentFullName: params.fullName,
         status: 'assigned',
         rejectedReason: undefined,
       };
-      nextDuties = parentDuties.map((d, idx) => (idx === existingIdx ? changedDuty : d));
     } else {
       const nowStamp = (clientNow ?? new Date()).toISOString();
       changedDuty = {
@@ -967,46 +1003,67 @@ export default function GanErpFastMvpPage() {
         assignedParentFullName: params.fullName,
         createdAtIso: nowStamp,
       };
-      nextDuties = [changedDuty, ...parentDuties];
     }
 
-    persistDuties(nextDuties);
-    void upsertDutyToSupabase(changedDuty);
+    if (!(await submitDutyClaim(changedDuty))) return;
     setActiveSignupKey(null);
     setParentFirstName('');
     setParentLastName('');
     setDutyFeedback(`נרשם בהצלחה (${params.fullName}) עבור ${params.title}.`);
   }
 
-  function handleConfirmStandaloneSignup(e: React.FormEvent, dutyId: string) {
+  async function submitDutyClaim(duty: ParentVolunteerDuty): Promise<boolean> {
+    if (claimPending.current) return false;
+    claimPending.current = true;
+    setSignupPending(true);
+    setSignupError(null);
+    setDutyFeedback(null);
+    try {
+      const result = await claimDutyInSupabase(duty);
+      if (result === 'unavailable') {
+        setSignupError('המקום אינו פנוי להרשמה.');
+        return false;
+      }
+      if (result !== 'claimed') {
+        setSignupError('לא התקבל אישור שמירה מהשרת. ההרשמה לא אושרה.');
+        return false;
+      }
+      function withClaim(duties: ParentVolunteerDuty[]) {
+        return duties.some((item) => item.id === duty.id)
+          ? duties.map((item) => item.id === duty.id ? duty : item)
+          : [duty, ...duties];
+      }
+      previousDutiesRef.current = withClaim(previousDutiesRef.current);
+      setParentDuties(withClaim);
+      return true;
+    } finally {
+      claimPending.current = false;
+      setSignupPending(false);
+    }
+  }
+
+  async function handleConfirmStandaloneSignup(e: React.FormEvent, dutyId: string) {
     e.preventDefault();
+    if (claimPending.current) return;
     const first = parentFirstName.trim();
     const last = parentLastName.trim();
     if (!first || !last) return;
-
+    const target = parentDuties.find((d) => d.id === dutyId);
+    if (!target || target.status !== 'open' || target.assignedParentFullName?.trim()) {
+      setSignupError('המקום כבר אינו פתוח להרשמה.');
+      return;
+    }
+    if (isParentGuest && target.scheduleKind === 'dated' &&
+        hasDatedDutyEnded(target.dateIso ?? '', target.endTime ?? '')) {
+      setSignupError('המשמרת כבר הסתיימה ולא ניתן להירשם.');
+      return;
+    }
     const fullName = `${first} ${last}`;
-    const targetDuty = parentDuties.find((d) => d.id === dutyId);
-    let updatedDuty: ParentVolunteerDuty | null = null;
-
-    const nextDuties = parentDuties.map((d) => {
-      if (d.id !== dutyId) return d;
-      updatedDuty = {
-        ...d,
-        assignedParentFullName: fullName,
-        status: 'assigned',
-        rejectedReason: undefined,
-      };
-      return updatedDuty;
-    });
-
-    persistDuties(nextDuties);
-    if (updatedDuty) void upsertDutyToSupabase(updatedDuty);
+    if (!(await submitDutyClaim({ ...target, assignedParentFullName: fullName, status: 'assigned', rejectedReason: undefined }))) return;
     setParentFirstName('');
     setParentLastName('');
     setActiveSignupKey(null);
-    setDutyFeedback(
-      `נרשם ${fullName} עבור ${targetDuty?.title ? `"${targetDuty.title}"` : 'ההתנדבות'}.`
-    );
+    setDutyFeedback(`נרשם ${fullName} עבור "${target.title}".`);
   }
 
   function handleRejectDutyAssignment(dutyId: string) {
@@ -1174,6 +1231,7 @@ export default function GanErpFastMvpPage() {
           </button>
           <button
             type="submit"
+            disabled={signupPending}
             className={`bg-rose-700 hover:bg-rose-800 text-white font-semibold rounded-lg cursor-pointer ${
               compact ? 'px-2.5 py-1 text-[11px]' : 'px-3.5 py-1.5 text-xs'
             }`}
@@ -1241,14 +1299,17 @@ export default function GanErpFastMvpPage() {
                   value={newPasswordInput}
                   onChange={(e) => setNewPasswordInput(e.target.value)}
                   placeholder="סיסמה חדשה"
+                  autoComplete="new-password"
+                  disabled={isChangingPassword}
                   className="rounded-xl border border-slate-300 bg-white px-2.5 py-1.5 text-xs w-28"
                 />
                 <button
                   type="submit"
+                  disabled={isChangingPassword}
                   className="inline-flex items-center gap-1 rounded-xl bg-slate-800 hover:bg-slate-700 text-white px-3 py-1.5 text-xs font-semibold cursor-pointer"
                 >
                   <KeyRound className="w-3.5 h-3.5" />
-                  <span>שנה סיסמה</span>
+                  <span>{isChangingPassword ? 'שומר…' : 'שנה סיסמה'}</span>
                 </button>
               </form>
             )}
@@ -1264,8 +1325,8 @@ export default function GanErpFastMvpPage() {
           </div>
         </div>
         {passwordChangeMsg && (
-          <div className="max-w-6xl mx-auto mt-2 text-xs font-semibold text-emerald-800">
-            {passwordChangeMsg}
+          <div role={passwordChangeMsg.ok ? 'status' : 'alert'} className={`max-w-6xl mx-auto mt-2 text-xs font-semibold ${passwordChangeMsg.ok ? 'text-emerald-800' : 'text-rose-800'}`}>
+            {passwordChangeMsg.text}
           </div>
         )}
       </header>
@@ -1392,7 +1453,7 @@ export default function GanErpFastMvpPage() {
     currentUsername={currentUser?.username}
     onCreateAccount={async (newAccount: AppAccount) => {
       try {
-        await upsertAccountToSupabase(newAccount);
+        if (!(await createAccountInSupabase(newAccount))) return false;
         setAccounts((prev) => {
           const exists = prev.some((p) => p.id === newAccount.id);
           return exists
@@ -1408,9 +1469,8 @@ export default function GanErpFastMvpPage() {
       try {
         const current = accounts.find((p) => p.id === accountId);
         if (!current) return false;
-        const updated: AppAccount = { ...current, role: nextRole };
-        await upsertAccountToSupabase(updated);
-        setAccounts((prev) => prev.map((p) => (p.id === accountId ? updated : p)));
+        if (!(await updateAccountRoleInSupabase(accountId, nextRole))) return false;
+        setAccounts((prev) => prev.map((p) => (p.id === accountId ? { ...p, role: nextRole } : p)));
         return true;
       } catch {
         return false;
@@ -1420,9 +1480,8 @@ export default function GanErpFastMvpPage() {
       try {
         const current = accounts.find((p) => p.id === accountId);
         if (!current) return false;
-        const updated = { ...current, password: newPassword } as AppAccount;
-        await upsertAccountToSupabase(updated);
-        setAccounts((prev) => prev.map((p) => (p.id === accountId ? updated : p)));
+        if (!(await updateAccountPasswordInSupabase(accountId, newPassword))) return false;
+        setAccounts((prev) => prev.map((p) => (p.id === accountId ? { ...p, password: newPassword } : p)));
         return true;
       } catch {
         return false;
@@ -1430,7 +1489,7 @@ export default function GanErpFastMvpPage() {
     }}
     onDeleteAccount={async (accountId: string) => {
       try {
-        await deleteAccountFromSupabase(accountId);
+        if (!(await deleteAccountFromSupabase(accountId))) return false;
         setAccounts((prev) => prev.filter((p) => p.id !== accountId));
         return true;
       } catch {
@@ -1439,6 +1498,9 @@ export default function GanErpFastMvpPage() {
     }}
   />
 )}
+          {signupError && (
+            <p role="alert" className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-2.5 text-xs font-semibold text-rose-900">{signupError}</p>
+          )}
           {dutyFeedback && (
             <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-2.5 text-xs font-semibold text-emerald-900 flex items-center justify-between gap-2">
               <span>{dutyFeedback}</span>
@@ -1474,19 +1536,21 @@ export default function GanErpFastMvpPage() {
           {activeTab === 'kitchen' && (
             <KitchenProcurementModule
               items={kitchenItems}
+              storageReady={inventory.ready}
+              storageError={inventory.error}
               canManageProcurement={canManageProcurement}
               reporterName={reporterName}
               reporterRole={role}
               onReportShortage={(payload) => {
                 const nextItem: KitchenInventoryItem = {
-                  id: `kit-${Date.now()}`,
+                  id: `kit-${crypto.randomUUID()}`,
                   ...payload,
                   updatedAtIso: new Date().toISOString(),
                 };
-                setKitchenItems((prev) => [nextItem, ...prev]);
+                return inventory.save((prev) => [nextItem, ...prev]);
               }}
               onUpdateStatus={(id, status: InventoryStatus) => {
-                setKitchenItems((prev) =>
+                inventory.save((prev) =>
                   prev.map((item) =>
                     item.id === id
                       ? { ...item, status, updatedAtIso: new Date().toISOString() }
@@ -1495,7 +1559,7 @@ export default function GanErpFastMvpPage() {
                 );
               }}
               onDeleteItem={(id) => {
-                setKitchenItems((prev) => prev.filter((item) => item.id !== id));
+                inventory.save((prev) => prev.filter((item) => item.id !== id));
               }}
             />
           )}
@@ -1503,25 +1567,27 @@ export default function GanErpFastMvpPage() {
           {activeTab === 'maintenance' && (
             <MaintenanceIssuesModule
               issues={maintenanceIssues}
+              storageReady={maintenance.ready}
+              storageError={maintenance.error}
               canManage={canManageMaintenance}
               reporterName={reporterName}
               reporterRole={role}
               onAddIssue={(payload) => {
                 const nextIssue: MaintenanceIssue = {
-                  id: `iss-${Date.now()}`,
+                  id: `iss-${crypto.randomUUID()}`,
                   ...payload,
                   status: 'open',
                   createdAtIso: new Date().toISOString(),
                 };
-                setMaintenanceIssues((prev) => [nextIssue, ...prev]);
+                return maintenance.save((prev) => [nextIssue, ...prev]);
               }}
               onUpdateStatus={(id, status: IssueStatus) => {
-                setMaintenanceIssues((prev) =>
+                maintenance.save((prev) =>
                   prev.map((issue) => (issue.id === id ? { ...issue, status } : issue))
                 );
               }}
               onDeleteIssue={(id) => {
-                setMaintenanceIssues((prev) => prev.filter((issue) => issue.id !== id));
+                maintenance.save((prev) => prev.filter((issue) => issue.id !== id));
               }}
             />
           )}
@@ -1538,6 +1604,7 @@ export default function GanErpFastMvpPage() {
               parentShiftRules={parentShiftRules}
               setParentShiftRules={setParentShiftRules}
               onShortageStatsChange={handleShortageStatsChange}
+              signupPending={signupPending}
               activeSignupKey={activeSignupKey}
               setActiveSignupKey={setActiveSignupKey}
               parentFirstName={parentFirstName}
@@ -1906,6 +1973,8 @@ export default function GanErpFastMvpPage() {
                     const signupKey = `standalone-${duty.id}`;
                     const isExpanded = activeSignupKey === signupKey;
                     const isAssigned = Boolean(duty.assignedParentFullName?.trim());
+                    const isPastGuestDuty = isParentGuest && duty.scheduleKind === 'dated' &&
+                      hasDatedDutyEnded(duty.dateIso ?? '', duty.endTime ?? '');
                     const scheduleSummary =
                       duty.scheduleKind === 'flexible'
                         ? 'גמיש (ללא תאריך ושעות קבועים)'
@@ -1942,12 +2011,12 @@ export default function GanErpFastMvpPage() {
                             </span>
                           ) : (
                             <span className="text-xs font-semibold bg-rose-100 text-rose-900 px-2.5 py-1 rounded-full shrink-0">
-                              פנוי להרשמה
+                              {isPastGuestDuty ? 'המשמרת הסתיימה' : 'פנוי להרשמה'}
                             </span>
                           )}
                         </div>
 
-                        {!isAssigned && (
+                        {!isAssigned && !isPastGuestDuty && (
                           <>
                             {!isExpanded ? (
                               <button
@@ -2000,6 +2069,7 @@ export default function GanErpFastMvpPage() {
                                   </button>
                                   <button
                                     type="submit"
+                                    disabled={signupPending}
                                     className="bg-teal-700 hover:bg-teal-800 text-white text-xs font-semibold px-3.5 py-1.5 rounded-lg cursor-pointer"
                                   >
                                     אישור הרשמה

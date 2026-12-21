@@ -34,28 +34,45 @@ export async function fetchAccountsFromSupabase(): Promise<AppAccount[] | null> 
   return data.map(rowToAccount);
 }
 
-export async function upsertAccountToSupabase(account: AppAccount): Promise<boolean> {
+// A missing returned row is not a confirmed write (for example, a policy may hide the row).
+export async function createAccountInSupabase(account: AppAccount): Promise<boolean> {
   if (!supabase) return false;
-  const { error } = await supabase.from(ACCOUNTS_TABLE).upsert(
-    {
-      id: account.id,
-      username: account.username.trim().toLowerCase(),
-      password: account.password,
-      display_name: account.displayName.trim(),
-      role: account.role,
-      staff_id: account.staffId ?? null,
-      updated_at: new Date().toISOString(),
-    },
-    { onConflict: 'id' }
-  );
-  return !error;
+  const { data, error } = await supabase.from(ACCOUNTS_TABLE).insert({
+    id: account.id,
+    username: account.username.trim().toLowerCase(),
+    password: account.password,
+    display_name: account.displayName.trim(),
+    role: account.role,
+    staff_id: account.staffId ?? null,
+    updated_at: new Date().toISOString(),
+  }).select('id').maybeSingle();
+  return !error && data?.id === account.id;
+}
+
+async function updateAccountField(accountId: string, patch: { role?: AppAccount['role']; password?: string }): Promise<boolean> {
+  if (!supabase) return false;
+  const { data, error } = await supabase.from(ACCOUNTS_TABLE)
+    .update({ ...patch, updated_at: new Date().toISOString() })
+    .eq('id', accountId)
+    .select('id')
+    .maybeSingle();
+  return !error && data?.id === accountId;
+}
+
+export function updateAccountRoleInSupabase(accountId: string, role: AppAccount['role']) {
+  return updateAccountField(accountId, { role });
+}
+
+export function updateAccountPasswordInSupabase(accountId: string, password: string) {
+  return updateAccountField(accountId, { password });
 }
 
 export async function deleteAccountFromSupabase(accountId: string): Promise<boolean> {
   if (!supabase) return false;
-  const { error } = await supabase
-    .from(ACCOUNTS_TABLE)
+  const { data, error } = await supabase.from(ACCOUNTS_TABLE)
     .delete()
-    .eq('id', accountId);
-  return !error;
+    .eq('id', accountId)
+    .select('id')
+    .maybeSingle();
+  return !error && data?.id === accountId;
 }

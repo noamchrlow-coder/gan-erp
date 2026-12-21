@@ -1,5 +1,7 @@
 'use client';
 
+import { hasDatedDutyEnded } from '@/lib/domain/dutySignupWindow';
+
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle,
@@ -1030,6 +1032,7 @@ interface StaffScheduleModuleProps {
   parentShiftRules: ParentShiftStandingRule[];
   setParentShiftRules: React.Dispatch<React.SetStateAction<ParentShiftStandingRule[]>>;
   onShortageStatsChange?: (stats: StaffShortageReport) => void;
+  signupPending: boolean;
   activeSignupKey: string | null;
   setActiveSignupKey: React.Dispatch<React.SetStateAction<string | null>>;
   parentFirstName: string;
@@ -1100,6 +1103,7 @@ export default function StaffScheduleModule({
   parentShiftRules,
   setParentShiftRules,
   onShortageStatsChange,
+  signupPending,
   activeSignupKey,
   setActiveSignupKey,
   parentFirstName,
@@ -2271,13 +2275,16 @@ export default function StaffScheduleModule({
               {weeklyCoverage.map((day) => {
                 const kitchenSignupKey = `kitchen-${day.dateIso}`;
                 const isKitchenFormOpen = activeSignupKey === kitchenSignupKey;
-                const hasLinkedKitchenDuty = parentDuties.some(
+                const linkedKitchenDuty = parentDuties.find(
                   (pd) =>
                     pd.kind === 'kitchen_duty' &&
                     pd.dateIso === day.dateIso &&
                     pd.status !== 'rejected'
                 );
+                const hasLinkedKitchenDuty = Boolean(linkedKitchenDuty);
+                const kitchenDutyEnded = hasDatedDutyEnded(day.dateIso, linkedKitchenDuty?.endTime ?? day.standardEnd);
                 const isKitchenOpenForParent =
+                  !kitchenDutyEnded &&
                   !day.kitchenCell.assignedParentName &&
                   (day.kitchenCell.isSunToThu || hasLinkedKitchenDuty);
                 const canRequestFridayKitchen =
@@ -2355,6 +2362,8 @@ export default function StaffScheduleModule({
                                     {day.kitchenCell.assignedParentName}
                                   </span>
                                 </span>
+                              ) : kitchenDutyEnded ? (
+                                <span className="text-slate-500 truncate">התורנות הסתיימה</span>
                               ) : isKitchenOpenForParent ? (
                                 <span className="font-bold text-rose-900 truncate">
                                   חסר הורה • פנוי להורה
@@ -2476,6 +2485,7 @@ export default function StaffScheduleModule({
                               </div>
                               <button
                                 type="submit"
+                                disabled={signupPending}
                                 className="w-full bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-semibold py-1 rounded-md cursor-pointer"
                               >
                                 אישור הרשמה למטבח
@@ -2493,8 +2503,16 @@ export default function StaffScheduleModule({
                             (hasAnyShortage || cell.isStandingRuleOpened);
 
                           const isShiftFormOpen = activeSignupKey === cell.slotKey;
+                          const linkedGroupDuty = parentDuties.find((duty) =>
+                            duty.kind === 'group_shift' && duty.status !== 'rejected' &&
+                            duty.weekStartIso === selectedWeekIso && duty.dayKey === day.key && duty.group === cell.group
+                          );
+                          const groupDutyEnded = hasDatedDutyEnded(
+                            day.dateIso,
+                            linkedGroupDuty?.endTime || cell.standingRuleWindows[0]?.split('–')[1] || cell.dayEnd
+                          );
                           const canParentSignHere =
-                            isParentGuest &&
+                            isParentGuest && !groupDutyEnded &&
                             cell.isOpenedForParent &&
                             !cell.assignedParentName;
 
@@ -2538,6 +2556,9 @@ export default function StaffScheduleModule({
                                     </span>
                                   )}
 
+                                  {isParentGuest && groupDutyEnded && cell.isOpenedForParent && !cell.assignedParentName && (
+                                    <span className="text-slate-500">המשמרת הסתיימה</span>
+                                  )}
                                   {canParentSignHere && (
                                     <button
                                       type="button"
@@ -2649,6 +2670,7 @@ export default function StaffScheduleModule({
                                   </div>
                                   <button
                                     type="submit"
+                                    disabled={signupPending}
                                     className="w-full bg-teal-700 hover:bg-teal-800 text-white text-[11px] font-semibold py-1 rounded-md cursor-pointer"
                                   >
                                     אישור הרשמה
