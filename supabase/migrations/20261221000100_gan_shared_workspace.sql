@@ -202,9 +202,27 @@ $$;
 revoke all on function public.gan_save_order_line(uuid,uuid,uuid,text,text,numeric), public.gan_delete_order_line(uuid,uuid), public.gan_complete_order_step(uuid,text), public.gan_receive_order_line(uuid,uuid,text,numeric,text) from public, anon, authenticated;
 grant execute on function public.gan_save_order_line(uuid,uuid,uuid,text,text,numeric), public.gan_delete_order_line(uuid,uuid), public.gan_complete_order_step(uuid,text), public.gan_receive_order_line(uuid,uuid,text,numeric,text) to authenticated;
 
+create table public.gan_volunteers (
+  id uuid primary key default gen_random_uuid(),
+  account_id uuid unique references public.gan_profiles(user_id) on delete set null,
+  display_name text not null check (char_length(btrim(display_name)) between 1 and 100),
+  roster_label text not null default '' check (char_length(roster_label) <= 80),
+  active boolean not null default true
+);
+alter table public.gan_volunteers enable row level security;
+revoke all on table public.gan_volunteers from public, anon, authenticated;
+grant select, insert (display_name,roster_label) on public.gan_volunteers to authenticated;
+create policy volunteer_roster_read on public.gan_volunteers for select to authenticated using (
+  (select gan_private.current_role()) in ('admin','volunteer_coord') or
+  ((select gan_private.current_role()) = 'parent' and account_id = (select auth.uid()))
+);
+create policy volunteer_roster_add on public.gan_volunteers for insert to authenticated with check (
+  (select gan_private.current_role()) in ('admin','volunteer_coord') and account_id is null and active
+);
+
 create table public.gan_volunteer_hours (
   id uuid primary key default gen_random_uuid(),
-  volunteer_id uuid not null references public.gan_profiles(user_id),
+  volunteer_id uuid not null references public.gan_volunteers(id),
   recorded_by uuid not null default auth.uid() references auth.users(id),
   activity_date date not null check (activity_date <= (statement_timestamp() at time zone 'Asia/Jerusalem')::date),
   minutes integer not null check (minutes between 1 and 1440),
@@ -217,11 +235,11 @@ revoke all on table public.gan_volunteer_hours from public, anon, authenticated;
 grant select, insert (volunteer_id, activity_date, minutes, description), update (activity_date, minutes, description) on public.gan_volunteer_hours to authenticated;
 create policy hours_read on public.gan_volunteer_hours for select to authenticated using (
   (select gan_private.current_role()) in ('admin','volunteer_coord') or
-  ((select gan_private.current_role()) = 'parent' and volunteer_id = (select auth.uid()))
+  ((select gan_private.current_role()) = 'parent' and exists (select 1 from public.gan_volunteers v where v.id = volunteer_id and v.account_id = (select auth.uid())))
 );
 create policy hours_record on public.gan_volunteer_hours for insert to authenticated with check (
   (select gan_private.current_role()) in ('admin','volunteer_coord') and recorded_by = (select auth.uid()) and
-  exists (select 1 from public.gan_profiles as p where p.user_id = volunteer_id and p.role = 'parent' and p.active)
+  exists (select 1 from public.gan_volunteers v where v.id = volunteer_id and v.active)
 );
 create policy hours_correct on public.gan_volunteer_hours for update to authenticated
 using ((select gan_private.current_role()) in ('admin','volunteer_coord'))
@@ -266,14 +284,14 @@ grant execute on function public.gan_claim_duty(uuid) to authenticated;
 
 -- Summaries use the same row-level policies as individual entries. No client pagination affects totals.
 create function public.gan_monthly_volunteer_totals(p_month date)
-returns table (volunteer_id uuid, display_name text, minutes bigint)
+returns table (volunteer_id uuid, display_name text, roster_label text, minutes bigint)
 language sql stable security invoker set search_path = '' as $$
-  select h.volunteer_id, coalesce(p.display_name,'מתנדב/ת'), sum(h.minutes)::bigint
-  from public.gan_volunteer_hours h left join public.gan_profiles p on p.user_id = h.volunteer_id
+  select h.volunteer_id, coalesce(v.display_name,'מתנדב/ת'), coalesce(v.roster_label,''), sum(h.minutes)::bigint
+  from public.gan_volunteer_hours h left join public.gan_volunteers v on v.id = h.volunteer_id
   where h.activity_date >= p_month
     and h.activity_date < (p_month + interval '1 month')::date
     and extract(day from p_month) = 1
-  group by h.volunteer_id, p.display_name order by p.display_name, h.volunteer_id;
+  group by h.volunteer_id, v.display_name, v.roster_label order by v.display_name, v.roster_label, h.volunteer_id;
 $$;
 revoke all on function public.gan_monthly_volunteer_totals(date) from public, anon, authenticated;
 grant execute on function public.gan_monthly_volunteer_totals(date) to authenticated;
