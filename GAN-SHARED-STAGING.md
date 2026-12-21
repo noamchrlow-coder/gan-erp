@@ -7,7 +7,7 @@ The existing demo at `/` stays unchanged by this staging work. `/shared` is a se
 - Staff sign in through Supabase Auth. Auth owns passwords. Active roles come from `gan_profiles`, and row-level security (RLS) protects database access even when the browser does not use the app controls. A Supabase project operator provisions test accounts and roles. There is no self-registration, password listing, or service key in the browser.
 - Parents can open the guest view without an account, use the three narrow submission flows, and see only open slots. They do not see other families' reports, booking names, or contact information. A guest's optional name accompanies only the relevant submission for staff. An atomic database update gives a slot to at most one requester, and the database clock rejects expired slots. Ordinary use requires no email or CAPTCHA. The gateway limits the size of requests and the number of repeated submissions from a network; it does not store raw IP addresses.
 - Authorized staff view and update shared inventory and maintenance reports. Procurement can build one draft per week, link shortages, update quantities, and record partial, missing, or incorrect goods. Treasury is read-only for orders. No order, charge, or communication is sent to a vendor.
-- Authorized coordinators can record and correct actual activity by a stable volunteer ID. The database sums by the activity month. Neither bookings nor tuition discounts are inferred.
+- Authorized coordinators can add volunteers without accounts, then record and correct actual activity by a stable roster ID. The database sums by the activity month. Neither bookings nor tuition discounts are inferred.
 
 ## Preview setup (isolated test data only)
 
@@ -30,6 +30,6 @@ For a local test project on the same machine, `GAN_SHARED_WORKSPACE=local` requi
 
 ## Before any production cutover
 
-- Check the actual preview environment and verify existing workflows with disposable accounts. Confirm whether volunteer entries for people without accounts need a separate roster identity; the staging build records hours against existing volunteer IDs, never names alone.
+- Check the actual preview environment and verify existing workflows with disposable accounts. Check the separate volunteer roster; no user account is required for a volunteer to be listed.
 - Confirm who should approve provisioning and role changes, retention/removal of guest records, and which existing data needs a migration. No legacy passwords are migrated. Do not grant `anon` direct database writes or open up legacy tables to resolve a preview error.
 - Decide rollout and rollback before changing the production root. The new schema does not import or delete existing rows, and it is not wired into the live root. A merge to the Vercel production branch must be treated as a production deployment. Do not merge this draft as a complete production cutover.
