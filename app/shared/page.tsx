@@ -4,7 +4,7 @@ import SharedWorkspace from '@/components/shared/SharedWorkspace';
 import {sharedBackendConfig} from './backend';
 
 export default function SharedPage() {
-  return <Suspense fallback={<p className="mx-auto max-w-xl p-8" dir="rtl" role="status">טוען סביבת בדיקה…</p>}><ConfiguredWorkspace /></Suspense>;
+  return <Suspense fallback={<p className="mx-auto max-w-xl p-8" dir="rtl" role="status">טוען את סביבת העבודה…</p>}><ConfiguredWorkspace /></Suspense>;
 }
 
 async function ConfiguredWorkspace() {
@@ -16,5 +16,5 @@ async function ConfiguredWorkspace() {
       <p className="mt-2">סביבת הבדיקה עדיין לא מחוברת. לא בוצעה גישה לנתוני הגן.</p>
     </main>
   );
-  return <SharedWorkspace url={config.url} publishableKey={config.publishableKey} guestEnabled={Boolean(config.guest)} />;
+  return <SharedWorkspace url={config.url} publishableKey={config.publishableKey} guestEnabled={Boolean(config.guest)} production={config.production} />;
 }
