@@ -15,7 +15,7 @@ function group(rows:Day[]):Teacher[]{
   return Array.from(Map.groupBy(rows,row=>row.teacher_key).values()).map(list=>({key:list[0].teacher_key,name:list[0].teacher_display_name,shifts:list})).sort((a,b)=>a.name.localeCompare(b.name,'he'));
 }
 
-export default function TeacherRoster({client,profile}:WorkspaceProps) {
+export default function TeacherRoster({client,profile,onRosterSaved}:WorkspaceProps & {onRosterSaved:()=>void}) {
   const [rows,setRows]=useState<Day[]>([]);
   const [loading,setLoading]=useState(true);
   const [saving,setSaving]=useState(false);
@@ -51,7 +51,7 @@ export default function TeacherRoster({client,profile}:WorkspaceProps) {
       const result=await client.rpc('gan_publish_teacher_roster',{p_effective_from:effective,p_expected_revision:rows[0]?.revision_id??null,p_rows:payload});
       if(result.error?.code==='40001'){setError('מישהו כבר עדכן את השיבוץ למועד הזה. בטלו את העריכה, רעננו ונסו שוב.');return;}
       if(result.error||typeof result.data!=='number')throw new Error('Roster not approved');
-      setDraft(null);setMessage(`השיבוץ נשמר בענן, החל מ־${dateLabel(effective)}.`);setLoading(true);setReload(n=>n+1);
+      setDraft(null);setMessage(`השיבוץ נשמר בענן, החל מ־${dateLabel(effective)}.`);setLoading(true);setReload(n=>n+1);onRosterSaved();
     }catch{setError('שמירת השיבוץ נכשלה. בדקו שלכל עובדת נבחרו כל הימים וששעת הסיום מאוחרת משעת ההתחלה. אם התחלף השבוע, פתחו את העורך מחדש.');}
     finally{setSaving(false);}
   }

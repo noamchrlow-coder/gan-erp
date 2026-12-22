@@ -8,6 +8,7 @@ import Hours from './SharedHours';
 import Duties from './SharedDuties';
 import Guest from './SharedGuest';
 import TeacherRoster from './SharedTeacherRoster';
+import CoverageAlerts from './SharedCoverageAlerts';
 import { button, Field, input, isRole, Notice, panel, secondary, type Profile } from './ui';
 
 const roleNames: Record<Profile['role'],string> = { parent:'הורה',admin:'מנהל/ת',staff:'צוות חינוכי',procurement_lead:'רכש ומטבח',treasurer:'גזברות',volunteer_coord:'מתנדבים',shift_manager:'שיבוצים' };
@@ -19,6 +20,7 @@ export default function SharedWorkspace({url, publishableKey, guestEnabled}:{url
   const [guest,setGuest] = useState(false);
   const [profile,setProfile] = useState<Profile|null>(null);
   const [tab,setTab] = useState<Tab>('reports');
+  const [coverageRevision,setCoverageRevision] = useState(0);
   const [loading,setLoading] = useState(true);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
@@ -126,11 +128,12 @@ export default function SharedWorkspace({url, publishableKey, guestEnabled}:{url
       <nav aria-label="מסכי סביבת עבודה" className="flex flex-wrap gap-2">
         {tabs.map(value=><button key={value} type="button" className={value===tab?button:secondary} aria-current={value===tab?'page':undefined} disabled={busy} onClick={()=>choose(value)}>{names[value]}</button>)}
       </nav>
+      {isRole(profile,'admin','staff','shift_manager') && <CoverageAlerts key={profile.user_id} client={client} refreshKey={`${tab}:${coverageRevision}`} onViewDuties={()=>choose('duties')}/>}
       {tab==='reports' && <Reports client={client} profile={profile} />}
       {tab==='orders' && tabs.includes('orders') && <Orders client={client} profile={profile} />}
       {tab==='hours' && tabs.includes('hours') && <Hours client={client} profile={profile} />}
       {tab==='duties' && tabs.includes('duties') && <Duties client={client} profile={profile} />}
-      {tab==='teacherRoster' && tabs.includes('teacherRoster') && <TeacherRoster client={client} profile={profile} />}
+      {tab==='teacherRoster' && tabs.includes('teacherRoster') && <TeacherRoster client={client} profile={profile} onRosterSaved={()=>setCoverageRevision(revision=>revision+1)} />}
       {tab==='password' && <form className={`${panel} max-w-lg`} onSubmit={changePassword}>
         <h2 className="text-lg font-bold">שינוי סיסמה בחשבון המחובר</h2>
         <Field label="סיסמה חדשה"><input className={input} name="password" type="password" minLength={12} autoComplete="new-password" required /></Field>
