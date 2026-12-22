@@ -57,3 +57,30 @@ test('only the exact branch and explicit mode can opt the legacy endpoint in, an
     Object.assign(process.env,prev);
   }
 });
+
+test('production requires main, the real Supabase project, the public host, and the narrow Edge credential',()=>{
+  const prev={...process.env};
+  try {
+    const required={
+      VERCEL_ENV:'production',VERCEL_GIT_COMMIT_REF:'main',GAN_SHARED_WORKSPACE:'legacy-production',
+      NEXT_PUBLIC_GAN_STAGING_SUPABASE_URL:'https://qgtlpfgwbcriqiahwijk.supabase.co',NEXT_PUBLIC_GAN_STAGING_SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',
+      GAN_STAGING_PUBLIC_ORIGIN:'https://gan-erp.vercel.app',GAN_STAGING_GUEST_RATE_SECRET:'D'.repeat(48),GAN_STAGING_GUEST_CALLER_SECRET:callerSecret,
+    };
+    Object.assign(process.env,required);
+    assert.equal(sharedBackendConfig()?.production,true);
+    assert.equal(sharedBackendConfig()?.guest?.kind,'edge');
+    process.env.GAN_STAGING_GUEST_SUPABASE_SECRET_KEY='sb_secret_must_never_fallback';
+    for(const [name,value] of Object.entries({
+      VERCEL_GIT_COMMIT_REF:'fix/gan-qa-persistence',GAN_SHARED_WORKSPACE:'legacy-preview',NEXT_PUBLIC_GAN_STAGING_SUPABASE_URL:'https://qa-example.supabase.co',
+      GAN_STAGING_PUBLIC_ORIGIN:'https://gan-erp-git-fix-gan-qa-persistence-noamc.vercel.app',GAN_STAGING_GUEST_RATE_SECRET:'',GAN_STAGING_GUEST_CALLER_SECRET:'',
+    })) {
+      Object.assign(process.env,required,{[name]:value});
+      assert.equal(sharedBackendConfig(),null,`${name} should fail closed`);
+    }
+    Object.assign(process.env,required,{VERCEL_ENV:'preview'});
+    assert.equal(sharedBackendConfig(),null);
+  } finally {
+    for(const k of Object.keys(process.env))if(!(k in prev))delete process.env[k];
+    Object.assign(process.env,prev);
+  }
+});
