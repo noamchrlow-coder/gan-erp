@@ -32,9 +32,9 @@ async function limitedJson(request:Request) {
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
 }
 
-export async function GET() {
+export async function GET(request:Request) {
   const cfg=sharedBackendConfig();
-  if(!cfg?.guest) return respond({error:'not_available'},503);
+  if(!cfg?.guest || (cfg.production && new URL(request.url).origin!==cfg.guest.publicOrigin)) return respond({error:'not_available'},503);
   try {
     const rows=cfg.guest.kind==='edge' ? await edgeCall(cfg.url,cfg.guest.callerSecret,{op:'open'}) :
       (await serverClient(cfg.url,cfg.guest.guestServerKey).rpc('gan_guest_open_duties')).data;
@@ -45,7 +45,7 @@ export async function GET() {
 
 export async function POST(request:Request) {
   const cfg=sharedBackendConfig();
-  if(!cfg?.guest) return respond({error:'not_available'},503);
+  if(!cfg?.guest || (cfg.production && new URL(request.url).origin!==cfg.guest.publicOrigin)) return respond({error:'not_available'},503);
   if(request.headers.get('origin')!==cfg.guest.publicOrigin || request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()!=='application/json') return respond({error:'invalid_request'},400);
   let data;
   try {data=parseGuestSubmission(await limitedJson(request));} catch {return respond({error:'invalid_request'},400);}
