@@ -1,6 +1,7 @@
 'use client';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import Link from 'next/link';
 import UserManagementPanel from '@/components/UserManagementPanel';
 import {
   AppAccount,
@@ -1096,10 +1097,16 @@ export default function GanErpFastMvpPage() {
     extraDutiesSectionRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }
 
+  const hasSharedWorkspace=Boolean(process.env.NEXT_PUBLIC_GAN_STAGING_SUPABASE_URL);
   if (!currentUser) {
     return (
       <div className="min-h-screen bg-slate-50 text-slate-900 flex items-center justify-center p-4">
         <div className="max-w-3xl w-full grid grid-cols-1 md:grid-cols-2 gap-5">
+          {hasSharedWorkspace && <section dir="rtl" className="rounded-2xl bg-teal-50 border border-teal-200 p-5 space-y-3 md:col-span-2">
+            <h2 className="text-lg font-bold text-teal-950">סביבת העבודה המשותפת של הגן</h2>
+            <p className="text-sm text-slate-700">שיבוץ צוות, תורנויות הורים ודיווחים שמתעדכנים בין מכשירים. הורים יכולים להיכנס ללא חשבון.</p>
+            <Link href="/shared" prefetch={false} className="inline-block rounded-xl bg-teal-700 px-4 py-2.5 font-semibold text-white hover:bg-teal-800">כניסה לסביבת העבודה המשותפת</Link>
+          </section>}
           <div className="bg-white rounded-2xl border border-slate-200 p-6 flex flex-col justify-between space-y-5 shadow-xs">
             <div className="space-y-2.5">
               <div className="inline-flex items-center gap-1.5 text-xs font-semibold text-teal-800 bg-teal-50 border border-teal-200 px-3 py-1 rounded-full">
@@ -1262,6 +1269,7 @@ export default function GanErpFastMvpPage() {
           </div>
 
           <div className="flex flex-wrap items-center gap-2">
+            {hasSharedWorkspace && <Link href="/shared" prefetch={false} className="rounded-xl bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800">סביבת העבודה המשותפת</Link>}
             {showExtraDutiesSection && openStandaloneDutiesCount > 0 && (
               <button
                 type="button"

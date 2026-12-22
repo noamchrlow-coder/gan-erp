@@ -7,17 +7,20 @@ import Orders from './SharedOrders';
 import Hours from './SharedHours';
 import Duties from './SharedDuties';
 import Guest from './SharedGuest';
+import TeacherRoster from './SharedTeacherRoster';
+import CoverageAlerts from './SharedCoverageAlerts';
 import { button, Field, input, isRole, Notice, panel, secondary, type Profile } from './ui';
 
 const roleNames: Record<Profile['role'],string> = { parent:'הורה',admin:'מנהל/ת',staff:'צוות חינוכי',procurement_lead:'רכש ומטבח',treasurer:'גזברות',volunteer_coord:'מתנדבים',shift_manager:'שיבוצים' };
-type Tab = 'reports' | 'orders' | 'hours' | 'duties' | 'password';
-const names: Record<Tab,string> = { reports:'דיווחים',orders:'הזמנות ואספקה',hours:'שעות התנדבות',duties:'תורנויות',password:'שינוי סיסמה' };
+type Tab = 'reports' | 'orders' | 'hours' | 'duties' | 'teacherRoster' | 'password';
+const names: Record<Tab,string> = { reports:'דיווחים',orders:'הזמנות ואספקה',hours:'שעות התנדבות',duties:'תורנויות',teacherRoster:'שיבוץ צוות',password:'שינוי סיסמה' };
 
-export default function SharedWorkspace({url, publishableKey, guestEnabled}:{url:string;publishableKey:string;guestEnabled:boolean}) {
+export default function SharedWorkspace({url, publishableKey, guestEnabled, production=false}:{url:string;publishableKey:string;guestEnabled:boolean;production?:boolean}) {
   const [client] = useState(() => createClient(url, publishableKey, {auth:{storageKey:'gan-managed-staging-auth-v1',persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}}));
   const [guest,setGuest] = useState(false);
   const [profile,setProfile] = useState<Profile|null>(null);
   const [tab,setTab] = useState<Tab>('reports');
+  const [coverageRevision,setCoverageRevision] = useState(0);
   const [loading,setLoading] = useState(true);
   const [busy,setBusy] = useState(false);
   const [error,setError] = useState('');
@@ -30,14 +33,14 @@ export default function SharedWorkspace({url, publishableKey, guestEnabled}:{url
     if (generation !== authGeneration.current) return false;
     if (result.error || !result.data || !result.data.active || !(result.data.role in roleNames)) {
       setProfile(null);
-      setError('החשבון לא שויך לסביבת הבדיקה או אינו פעיל. פנו למנהל/ת.');
+      setError(production?'לחשבון הזה אין הרשאה לסביבת העבודה. פנו למנהל/ת.':'החשבון לא שויך לסביבת הבדיקה או אינו פעיל. פנו למנהל/ת.');
       return false;
     }
     const authorized = result.data as Profile;
     setProfile(authorized);
     setTab(isRole(authorized,'procurement_lead','treasurer') ? 'orders' : 'reports');
     return true;
-  },[client]);
+  },[client,production]);
 
   useEffect(() => {
     let active = true;
@@ -45,7 +48,7 @@ export default function SharedWorkspace({url, publishableKey, guestEnabled}:{url
     void client.auth.getUser().then(async ({data}) => {
       if (!active || generation !== authGeneration.current) return;
       if (data.user) await loadProfile(data.user.id,generation);
-    }).catch(()=>{ if(active) setError('לא ניתן להתחבר לשרת הבדיקה.'); }).finally(()=>{ if(active) setLoading(false); });
+    }).catch(()=>{ if(active) setError('לא ניתן להתחבר לשרת.'); }).finally(()=>{ if(active) setLoading(false); });
     const {data:{subscription}} = client.auth.onAuthStateChange((event) => {
       if (event === 'SIGNED_OUT') { authGeneration.current++; setProfile(null); }
     });
@@ -99,6 +102,7 @@ export default function SharedWorkspace({url, publishableKey, guestEnabled}:{url
     ...(isRole(profile,'admin','procurement_lead','treasurer') ? ['orders'] as const:[]),
     ...(isRole(profile,'admin','volunteer_coord','parent') ? ['hours'] as const:[]),
     ...(isRole(profile,'admin','volunteer_coord','shift_manager','staff','parent') ? ['duties'] as const:[]),
+    ...(isRole(profile,'admin','staff','shift_manager') ? ['teacherRoster'] as const:[]),
     'password',
   ]:[];
   function choose(value:Tab) { setTab(value);setError('');setMessage(''); }
@@ -108,14 +112,14 @@ export default function SharedWorkspace({url, publishableKey, guestEnabled}:{url
         <h1 className="text-xl font-bold">מערכת הגן | סביבת עבודה משותפת</h1>
         {profile && <button type="button" className={secondary} disabled={busy} onClick={()=>void logout()}>יציאה</button>}
       </div>
-      <p className="text-sm text-slate-600">סביבת בדיקה נפרדת. השתמשו בחשבונות ובנתוני דמה בלבד.</p>
+      {!production && <p className="text-sm text-slate-600">סביבת בדיקה נפרדת. השתמשו בחשבונות ובנתוני דמה בלבד.</p>}
       {profile && <p className="text-sm font-bold">{profile.display_name} ({roleNames[profile.role]})</p>}
     </header>
     <Notice error={error} message={message} />
     {loading ? <p role="status">בודק התחברות…</p> : !profile && guest && guestEnabled ? <Guest returnToLogin={()=>setGuest(false)} /> : !profile ? (
       <div className="space-y-3">{guestEnabled && <button type="button" className={button} onClick={()=>{setGuest(true);setError('');}}>כניסה להורים ללא חשבון</button>}
       <form className={`${panel} max-w-lg`} onSubmit={login}>
-        <h2 className="text-lg font-bold">כניסה לסביבת הבדיקה</h2>
+        <h2 className="text-lg font-bold">{production?'כניסת צוות ומנהלים':'כניסה לסביבת הבדיקה'}</h2>
         <Field label="כתובת דוא״ל"><input className={input} dir="ltr" name="email" type="email" autoComplete="username" required /></Field>
         <Field label="סיסמה"><input className={input} dir="ltr" name="password" type="password" autoComplete="current-password" required /></Field>
         <button type="submit" className={button} disabled={busy}>כניסה</button>
@@ -124,10 +128,12 @@ export default function SharedWorkspace({url, publishableKey, guestEnabled}:{url
       <nav aria-label="מסכי סביבת עבודה" className="flex flex-wrap gap-2">
         {tabs.map(value=><button key={value} type="button" className={value===tab?button:secondary} aria-current={value===tab?'page':undefined} disabled={busy} onClick={()=>choose(value)}>{names[value]}</button>)}
       </nav>
+      {isRole(profile,'admin','staff','shift_manager') && <CoverageAlerts key={profile.user_id} client={client} refreshKey={`${tab}:${coverageRevision}`} onViewDuties={()=>choose('duties')}/>}
       {tab==='reports' && <Reports client={client} profile={profile} />}
       {tab==='orders' && tabs.includes('orders') && <Orders client={client} profile={profile} />}
       {tab==='hours' && tabs.includes('hours') && <Hours client={client} profile={profile} />}
       {tab==='duties' && tabs.includes('duties') && <Duties client={client} profile={profile} />}
+      {tab==='teacherRoster' && tabs.includes('teacherRoster') && <TeacherRoster client={client} profile={profile} onRosterSaved={()=>setCoverageRevision(revision=>revision+1)} />}
       {tab==='password' && <form className={`${panel} max-w-lg`} onSubmit={changePassword}>
         <h2 className="text-lg font-bold">שינוי סיסמה בחשבון המחובר</h2>
         <Field label="סיסמה חדשה"><input className={input} name="password" type="password" minLength={12} autoComplete="new-password" required /></Field>

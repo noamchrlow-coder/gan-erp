@@ -1,0 +1,4 @@
+# This one server-to-server endpoint authenticates its dedicated caller in the
+# handler, not via Supabase user JWTs. No other function inherits this setting.
+[functions.gan-guest-preview]
+verify_jwt = false

@@ -9,7 +9,7 @@ export default function SharedDuties({client,profile}:WorkspaceProps) {
   const [loadError,setLoadError]=useState('');
   const canPublish=isRole(profile,'admin','shift_manager','volunteer_coord');
   const load=useCallback(async()=>{
-    setDuties(confirmData(await client.from('gan_duties').select('id,title,starts_at,ends_at,assigned_at').order('starts_at',{ascending:true}).gte('ends_at',new Date().toISOString()).limit(100)) as Duty[]);
+    setDuties(confirmData(await client.rpc('gan_shared_duties')) as Duty[]);
   },[client]);
   async function refresh(){setLoadError('');try{await load();}catch{setLoadError('לא ניתן לטעון תורנויות מהשרת.');}}
   useEffect(()=>{void load().catch(()=>setLoadError('לא ניתן לטעון תורנויות מהשרת.'));},[load]);

@@ -7,6 +7,14 @@ import {parseGuestSubmission} from '@/lib/domain/guestSubmission';
 const maxBody=4096;
 function respond(data:unknown,status=200) {return Response.json(data,{status,headers:{'Cache-Control':'no-store'}});}
 function serverClient(url:string,key:string) {return createClient(url,key,{auth:{persistSession:false,autoRefreshToken:false,detectSessionInUrl:false}});}
+async function edgeCall(url:string, key:string, body:object) {
+  const result=await fetch(`${url}/functions/v1/gan-guest-preview`,{
+    method:'POST',headers:{'content-type':'application/json','authorization':`Bearer ${key}`},
+    body:JSON.stringify(body),cache:'no-store',redirect:'error',signal:AbortSignal.timeout(8000),
+  });
+  if(!result.ok)throw new Error('Guest service unavailable');
+  return result.json();
+}
 async function limitedJson(request:Request) {
   if((Number(request.headers.get('content-length'))||0)>maxBody || !request.body)throw new Error('Invalid size');
   const reader=request.body.getReader();
@@ -24,19 +32,20 @@ async function limitedJson(request:Request) {
   return JSON.parse(new TextDecoder('utf-8',{fatal:true}).decode(bytes));
 }
 
-export async function GET() {
+export async function GET(request:Request) {
   const cfg=sharedBackendConfig();
-  if(!cfg?.guest) return respond({error:'not_available'},503);
+  if(!cfg?.guest || (cfg.production && new URL(request.url).origin!==cfg.guest.publicOrigin)) return respond({error:'not_available'},503);
   try {
-    const result=await serverClient(cfg.url,cfg.guest.guestServerKey).rpc('gan_guest_open_duties');
-    if(result.error || !Array.isArray(result.data)) return respond({error:'not_available'},503);
-    return respond({duties:result.data.map((row)=>({id:row.id,title:row.title,starts_at:row.starts_at,ends_at:row.ends_at}))});
+    const rows=cfg.guest.kind==='edge' ? await edgeCall(cfg.url,cfg.guest.callerSecret,{op:'open'}) :
+      (await serverClient(cfg.url,cfg.guest.guestServerKey).rpc('gan_guest_open_duties')).data;
+    if(!Array.isArray(rows)) return respond({error:'not_available'},503);
+    return respond({duties:rows.map((row)=>({id:row.id,title:row.title,starts_at:row.starts_at,ends_at:row.ends_at}))});
   } catch {return respond({error:'not_available'},503);}
 }
 
 export async function POST(request:Request) {
   const cfg=sharedBackendConfig();
-  if(!cfg?.guest) return respond({error:'not_available'},503);
+  if(!cfg?.guest || (cfg.production && new URL(request.url).origin!==cfg.guest.publicOrigin)) return respond({error:'not_available'},503);
   if(request.headers.get('origin')!==cfg.guest.publicOrigin || request.headers.get('content-type')?.split(';')[0]?.trim().toLowerCase()!=='application/json') return respond({error:'invalid_request'},400);
   let data;
   try {data=parseGuestSubmission(await limitedJson(request));} catch {return respond({error:'invalid_request'},400);}
@@ -47,11 +56,11 @@ export async function POST(request:Request) {
   const saltDay=new Date().toISOString().slice(0,10);
   const sourceKey=createHmac('sha256',cfg.guest.rateSecret).update(`${saltDay}:${ip}`).digest('hex');
   try {
-    const result=await serverClient(cfg.url,cfg.guest.guestServerKey).rpc('gan_guest_submit',{p_action:data.action,p_fields:data.fields,p_source_key:sourceKey});
-    if(result.error) return respond({error:'not_available'},503);
-    if(result.data==='accepted') return respond({accepted:true});
-    if(result.data==='unavailable') return respond({error:'unavailable'},409);
-    if(result.data==='rate_limited') return respond({error:'too_many_requests'},429);
+    const value=cfg.guest.kind==='edge' ? await edgeCall(cfg.url,cfg.guest.callerSecret,{op:'submit',sourceKey,submission:data}) :
+      (await serverClient(cfg.url,cfg.guest.guestServerKey).rpc('gan_guest_submit',{p_action:data.action,p_fields:data.fields,p_source_key:sourceKey})).data;
+    if(value==='accepted') return respond({accepted:true});
+    if(value==='unavailable') return respond({error:'unavailable'},409);
+    if(value==='rate_limited') return respond({error:'too_many_requests'},429);
     return respond({error:'not_available'},503);
   } catch {return respond({error:'not_available'},503);}
 }
