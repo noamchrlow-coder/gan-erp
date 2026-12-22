@@ -7,11 +7,12 @@ import Orders from './SharedOrders';
 import Hours from './SharedHours';
 import Duties from './SharedDuties';
 import Guest from './SharedGuest';
+import TeacherRoster from './SharedTeacherRoster';
 import { button, Field, input, isRole, Notice, panel, secondary, type Profile } from './ui';
 
 const roleNames: Record<Profile['role'],string> = { parent:'הורה',admin:'מנהל/ת',staff:'צוות חינוכי',procurement_lead:'רכש ומטבח',treasurer:'גזברות',volunteer_coord:'מתנדבים',shift_manager:'שיבוצים' };
-type Tab = 'reports' | 'orders' | 'hours' | 'duties' | 'password';
-const names: Record<Tab,string> = { reports:'דיווחים',orders:'הזמנות ואספקה',hours:'שעות התנדבות',duties:'תורנויות',password:'שינוי סיסמה' };
+type Tab = 'reports' | 'orders' | 'hours' | 'duties' | 'teacherRoster' | 'password';
+const names: Record<Tab,string> = { reports:'דיווחים',orders:'הזמנות ואספקה',hours:'שעות התנדבות',duties:'תורנויות',teacherRoster:'שיבוץ צוות',password:'שינוי סיסמה' };
 
 export default function SharedWorkspace({url, publishableKey, guestEnabled}:{url:string;publishableKey:string;guestEnabled:boolean}) {
   const [client] = useState(() => createClient(url, publishableKey, {auth:{storageKey:'gan-managed-staging-auth-v1',persistSession:true,autoRefreshToken:true,detectSessionInUrl:false}}));
@@ -99,6 +100,7 @@ export default function SharedWorkspace({url, publishableKey, guestEnabled}:{url
     ...(isRole(profile,'admin','procurement_lead','treasurer') ? ['orders'] as const:[]),
     ...(isRole(profile,'admin','volunteer_coord','parent') ? ['hours'] as const:[]),
     ...(isRole(profile,'admin','volunteer_coord','shift_manager','staff','parent') ? ['duties'] as const:[]),
+    ...(isRole(profile,'admin','staff','shift_manager') ? ['teacherRoster'] as const:[]),
     'password',
   ]:[];
   function choose(value:Tab) { setTab(value);setError('');setMessage(''); }
@@ -128,6 +130,7 @@ export default function SharedWorkspace({url, publishableKey, guestEnabled}:{url
       {tab==='orders' && tabs.includes('orders') && <Orders client={client} profile={profile} />}
       {tab==='hours' && tabs.includes('hours') && <Hours client={client} profile={profile} />}
       {tab==='duties' && tabs.includes('duties') && <Duties client={client} profile={profile} />}
+      {tab==='teacherRoster' && tabs.includes('teacherRoster') && <TeacherRoster client={client} profile={profile} />}
       {tab==='password' && <form className={`${panel} max-w-lg`} onSubmit={changePassword}>
         <h2 className="text-lg font-bold">שינוי סיסמה בחשבון המחובר</h2>
         <Field label="סיסמה חדשה"><input className={input} name="password" type="password" minLength={12} autoComplete="new-password" required /></Field>
